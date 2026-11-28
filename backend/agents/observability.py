@@ -165,6 +165,9 @@ def trace_mcp_tool_call(
         `fetch_wikipedia_facilities`, `search_web_sources`, `fetch_source_fingerprint`)
       - `tool` for state-changing or action tools
     """
+    stage_label = arguments.get("_stage") if isinstance(arguments, dict) else None
+    clean_args = {k: v for k, v in (arguments or {}).items() if k != "_stage"}
+
     # Map tool names to low-cardinality, verb-first observation names per Langfuse best practices
     verb_name_map = {
         "fetch_sec_properties": "retrieve-sec-properties",
@@ -172,29 +175,39 @@ def trace_mcp_tool_call(
         "search_web_sources": "search-web-sources",
         "fetch_source_fingerprint": "check-source-fingerprint",
     }
-    obs_name = verb_name_map.get(tool_name, f"call-{tool_name.replace('_', '-')}")
+    base_name = verb_name_map.get(tool_name, f"call-{tool_name.replace('_', '-')}")
+    obs_name = f"{stage_label}-{base_name}" if stage_label else base_name
     obs_type = "retriever" if tool_name in verb_name_map else "tool"
 
-    # Build concise, readable summary output so huge 4,000-char strings don't clutter the preview
+    # Build rich, readable output with full extracted text so inputs/outputs are completely inspectable in Langfuse
     if isinstance(result, dict):
         if "results" in result and isinstance(result["results"], list):
             summary_output = {
                 "article_count": len(result["results"]),
                 "urls": [r.get("source_url") for r in result["results"] if isinstance(r, dict)],
-                "snippets_preview": [str(r.get("snippet", ""))[:180] for r in result["results"][:3] if isinstance(r, dict)],
+                "results": [
+                    {
+                        "title": r.get("title"),
+                        "source_url": r.get("source_url"),
+                        "snippet": str(r.get("snippet", ""))[:500],
+                    }
+                    for r in result["results"][:5]
+                    if isinstance(r, dict)
+                ],
             }
         elif "text" in result:
             summary_output = {
                 "found": result.get("found", False),
                 "source_type": result.get("source_type"),
                 "source_url": result.get("source_url"),
+                "filing_date": result.get("filing_date"),
                 "text_char_length": len(str(result.get("text", ""))),
-                "text_preview": str(result.get("text", ""))[:350],
+                "extracted_text": str(result.get("text", ""))[:3000],
             }
         else:
             summary_output = result
     else:
-        summary_output = {"result": str(result)[:350]}
+        summary_output = {"result": str(result)[:1000]}
 
     _append_local_trace(
         {
@@ -202,7 +215,7 @@ def trace_mcp_tool_call(
             "event_type": obs_type,
             "name": obs_name,
             "tool_name": tool_name,
-            "input": arguments,
+            "input": clean_args,
             "output": summary_output,
             "duration_ms": duration_ms,
         }
@@ -214,9 +227,9 @@ def trace_mcp_tool_call(
             obs = lf.start_observation(
                 name=obs_name,
                 as_type=obs_type,
-                input=arguments,
+                input=clean_args,
                 output=summary_output,
-                metadata={"mcp_tool": tool_name, "duration_ms": duration_ms},
+                metadata={"mcp_tool": tool_name, "stage": stage_label or "tool_call", "duration_ms": duration_ms},
             )
             obs.end()
         except Exception as exc:
@@ -387,14 +400,27 @@ def record_llm_generation(
     }
     _append_local_trace(trace_payload)
 
+    if agent_name == "footprint_agent":
+        obs_gen_name = (
+            f"step-{step_number}-llm-evaluate-evidence"
+            if step_number == 1 and tools
+            else f"step-{step_number}-llm-synthesize-footprint-json"
+        )
+    else:
+        obs_gen_name = f"generate-{agent_name.replace('_', '-')}-response"
+
     lf = get_langfuse()
     if lf is not None:
         try:
             gen = lf.start_observation(
-                name="generate-agent-response",
+                name=obs_gen_name,
                 as_type="generation",
                 model=model,
-                input=serializable_messages,
+                input={
+                    "step_number": step_number,
+                    "tools_available": trace_payload["input"]["tools"],
+                    "messages": serializable_messages,
+                },
                 output=output_payload,
                 usage_details={
                     "input": int(prompt_tokens),
@@ -407,6 +433,7 @@ def record_llm_generation(
                     "step_number": step_number,
                     "duration_ms": duration_ms,
                     "tools_enabled": trace_payload["input"]["tools"],
+                    "called_tools": [tc["name"] for tc in serialized_tool_calls],
                     "has_thinking": bool(thinking_text),
                 },
             )

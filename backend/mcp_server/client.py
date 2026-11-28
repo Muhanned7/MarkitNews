@@ -95,7 +95,9 @@ class MCPClientBridge:
         and logs a nested `retriever` / `tool` observation in Langfuse.
         """
         await self.ensure_initialized()
-        args = arguments or {}
+        raw_args = dict(arguments or {})
+        stage_label = raw_args.pop("_stage", None)
+        args = raw_args
         t0 = time.time()
         logger.debug(f"[MCP Client] Calling tool '{name}' with args={args}")
         resp = await handle_jsonrpc_message(
@@ -121,7 +123,8 @@ class MCPClientBridge:
                 parsed = {"raw": raw_text}
 
         try:
-            trace_mcp_tool_call(name, args, parsed, duration_ms=duration_ms)
+            trace_args = {**args, "_stage": stage_label} if stage_label else args
+            trace_mcp_tool_call(name, trace_args, parsed, duration_ms=duration_ms)
         except Exception as exc:
             logger.debug(f"MCP trace skipped: {exc}")
 

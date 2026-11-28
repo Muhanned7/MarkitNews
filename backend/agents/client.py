@@ -96,14 +96,12 @@ class UnifiedChatCompletion:
         if not input_guardrail["passed"]:
             logger.warning(f"[Input Guardrail | {agent_name}] Flagged input: {input_guardrail['warnings']}")
 
-        # 1. Primary: Groq Cloud (Qwen-27B) with concurrency pacing & multi-model fallback
+        # 1. Primary: Groq Cloud (Qwen-27B) with concurrency pacing
         global _GROQ_COOLDOWN_UNTIL, _MISTRAL_BILLING_DISABLED
         if self.groq_client:
-            # Try Qwen-27B first, then Groq's fast Llama-3.3-70B / Llama-3.1-8B pools (separate TPM buckets!)
-            groq_models = ["qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+            chosen_model = "qwen/qwen3.8-27b"
             with _GROQ_CONCURRENCY_SEMAPHORE:
-                for g_model in groq_models:
-                    chosen_model = g_model
+                for attempt in range(3):
                     groq_kwargs = dict(kwargs)
                     if not tools:
                         groq_kwargs.setdefault("max_tokens", 3072)
@@ -121,16 +119,19 @@ class UnifiedChatCompletion:
                         break
                     except Exception as e:
                         err_msg = str(e)
-                        err_ms = round((time.time() - t0) * 1000, 2)
                         is_429 = "429" in err_msg or "rate_limit" in err_msg.lower()
                         if is_429:
-                            logger.warning(
-                                f"[Groq TPM Limit | {agent_name}] Model {g_model} hit 429; rotating to next Groq model pool..."
-                            )
-                            time.sleep(0.8)
+                            wait_sec = 2.5 * (attempt + 1)
+                            logger.warning(f"[Groq TPM Limit | {agent_name}] Waiting {wait_sec}s (attempt {attempt+1}/3)...")
+                            time.sleep(wait_sec)
+                            continue
+                        elif "json_validate_failed" in err_msg and "response_format" in kwargs:
+                            # Qwen emitted <think> before JSON; drop strict response_format and let parse_llm_json extract it
+                            kwargs.pop("response_format", None)
                             continue
                         else:
-                            logger.warning(f"Groq model {g_model} error ({e}); rotating to next model pool...")
+                            logger.warning(f"Groq completion error ({e}); retrying...")
+                            time.sleep(1.0)
                             continue
 
         # 2. Fallback: Mistral AI (only if Mistral account has active billing budget)
@@ -154,17 +155,11 @@ class UnifiedChatCompletion:
         # 3. Last-resort Groq retry after brief pause if all pools were busy
         if response is None and self.groq_client:
             time.sleep(3.0)
-            for fallback_m in ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b"):
-                try:
-                    chosen_model = fallback_m
-                    retry_kwargs = {"model": chosen_model, "messages": messages, **kwargs}
-                    if tools:
-                        retry_kwargs["tools"] = tools
-                    response = self.groq_client.chat.completions.create(**retry_kwargs)
-                    break
-                except Exception:
-                    time.sleep(1.5)
-                    continue
+            chosen_model = "qwen/qwen3.8-27b"
+            retry_kwargs = {"model": chosen_model, "messages": messages, **{k: v for k, v in kwargs.items() if k != "response_format"}}
+            if tools:
+                retry_kwargs["tools"] = tools
+            response = self.groq_client.chat.completions.create(**retry_kwargs)
 
         if response is None:
             raise RuntimeError("No working LLM provider found (checked Groq and Mistral).")

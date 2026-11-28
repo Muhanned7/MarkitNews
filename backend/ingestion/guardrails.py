@@ -898,6 +898,27 @@ def apply_footprint_guardrails(
             "subject_stems_extracted": sorted(list(subject_stems)),
             "raw_hubs_count": len(raw_hubs),
             "raw_suppliers_count": len(raw_suppliers),
+            "raw_hubs_with_evidence_quotes": [
+                {
+                    "hub_name": getattr(h, "hub_name", None),
+                    "region_name": getattr(h, "region_name", None),
+                    "country_code": getattr(h, "country_code", None),
+                    "source_type": getattr(h, "source_type", None),
+                    "source_url": getattr(h, "source_url", None),
+                    "evidence_quote": getattr(h, "evidence_quote", None),
+                }
+                for h in raw_hubs
+            ],
+            "raw_suppliers_with_evidence_quotes": [
+                {
+                    "name": (s.get("name") if isinstance(s, dict) else getattr(s, "name", str(s))),
+                    "category": (s.get("category") if isinstance(s, dict) else getattr(s, "category", None)),
+                    "source_type": (s.get("source_type") if isinstance(s, dict) else getattr(s, "source_type", None)),
+                    "source_url": (s.get("source_url") if isinstance(s, dict) else getattr(s, "source_url", None)),
+                    "evidence_quote": (s.get("evidence_quote") if isinstance(s, dict) else getattr(s, "evidence_quote", None)),
+                }
+                for s in raw_suppliers
+            ],
             "whitelisted_web_urls": sorted(list(whitelist_urls)),
             "corpora_lengths": {
                 k: len(v or "") for k, v in (source_corpora or {"combined": context_corpus}).items()
@@ -1139,6 +1160,27 @@ def apply_footprint_guardrails(
             "initial_suppliers_count": len(raw_suppliers),
             "sanitized_suppliers_count": len(sanitized_suppliers),
             "per_item_scores": grounding_scores,
+            "sanitized_hubs": [
+                {
+                    "hub_name": h.hub_name,
+                    "region_name": h.region_name,
+                    "country_code": h.country_code,
+                    "source_type": h.source_type,
+                    "source_url": h.source_url,
+                    "evidence_quote": h.evidence_quote,
+                }
+                for h in sanitized_hubs
+            ],
+            "sanitized_suppliers": [
+                {
+                    "name": s.name,
+                    "category": s.category,
+                    "source_type": s.source_type,
+                    "source_url": s.source_url,
+                    "evidence_quote": s.evidence_quote,
+                }
+                for s in sanitized_suppliers
+            ],
         }
 
         if root_guardrail_obs is not None:

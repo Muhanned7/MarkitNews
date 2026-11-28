@@ -4,7 +4,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Union
+from typing import Optional, Dict, Any, List, Union, Tuple
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(_BACKEND_DIR) not in sys.path:
@@ -12,7 +12,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 import yfinance as yf
 from agents.db import query
-from agents.client import client
+from agents.client import client, parse_llm_json
 from agents.observability import trace_agent_run
 from ingestion.models import (
     CompanyFootprint,
@@ -33,7 +33,8 @@ from ingestion.tools.research_tools import (
 from mcp_server.client import mcp_client
 from loguru import logger
 
-MOCK_MODE = os.environ.get("MOCK_MODE", "true").lower() == "true"
+def _is_mock_mode() -> bool:
+    return os.environ.get("MOCK_MODE", "false").lower() == "true"
 
 # How often a cached footprint is re-validated against its sources (SEC + Wikipedia).
 # Within this window cache hits cost zero network calls.
@@ -353,7 +354,7 @@ async def run_autonomous_tool_loop(
     country: str,
     city: str,
     max_steps: int = 2
-) -> Optional[CompanyFootprint]:
+) -> Tuple[Optional[CompanyFootprint], Dict[str, Any], Dict[str, Any]]:
     """
     Parallel Pre-Fetch + Targeted Refinement Agent Loop (Powered by MCP Server):
     Step 0: Calls `fetch_sec_properties` and `fetch_wikipedia_facilities` via MCP in parallel (0 LLM cost).
@@ -368,8 +369,8 @@ async def run_autonomous_tool_loop(
     
     # 0. Parallel Deterministic Pre-Fetch via MCP Server (0 LLM Cost)
     sec_data, wiki_data = await asyncio.gather(
-        execute_tool_call("fetch_sec_properties", {"ticker": clean_t}),
-        execute_tool_call("fetch_wikipedia_facilities", {"company_name": name}),
+        execute_tool_call("fetch_sec_properties", {"ticker": clean_t, "_stage": "stage-0-prefetch"}),
+        execute_tool_call("fetch_wikipedia_facilities", {"company_name": name, "_stage": "stage-0-prefetch"}),
         return_exceptions=True
     )
     sec_info = sec_data if isinstance(sec_data, dict) and sec_data.get("found") else {}
@@ -466,8 +467,6 @@ Evaluate the evidence. If complete, output JSON now. If supplier contracts or ou
             }
             if current_tools:
                 call_kwargs["tools"] = current_tools
-            else:
-                call_kwargs["response_format"] = {"type": "json_object"}
 
             logger.info(f"[Turn {step+1}/{max_steps}] Calling Groq LLM for {clean_t} (tools={'enabled' if current_tools else 'disabled'})...")
             response = await asyncio.to_thread(
@@ -493,7 +492,7 @@ Evaluate the evidence. If complete, output JSON now. If supplier contracts or ou
                         fn_args = {}
 
                     logger.info(f"[Turn {step+1}] Executing MCP tool '{fn_name}': {fn_args}")
-                    tool_output = await execute_tool_call(fn_name, fn_args)
+                    tool_output = await execute_tool_call(fn_name, {**fn_args, "_stage": f"step-{step+1}-llm-tool-call"})
                     search_res = tool_output.get("results", []) if isinstance(tool_output, dict) else []
                     for r_item in (search_res or []):
                         if isinstance(r_item, dict):
@@ -514,16 +513,10 @@ Evaluate the evidence. If complete, output JSON now. If supplier contracts or ou
 
             # Case B: JSON emitted (either turn 1 with direct synthesis or turn 2 after search)
             content = msg.content or ""
-            # Strip think tags if present
-            cleaned_content = re.sub(r"<think>[\s\S]*?</think>", "", content).strip()
-
-            json_match = re.search(r"\{[\s\S]*\}", cleaned_content)
-            raw_json = json_match.group(0) if json_match else cleaned_content
-
             try:
-                data = json.loads(raw_json)
+                data = parse_llm_json(content)
             except Exception as pe:
-                logger.warning(f"Could not parse JSON on turn {step+1}: {pe}. Content: {cleaned_content[:200]}")
+                logger.warning(f"Could not parse JSON on turn {step+1}: {pe}. Content: {content[:200]}")
                 if not is_final_step:
                     messages.append(msg)
                     messages.append({
@@ -620,12 +613,12 @@ Evaluate the evidence. If complete, output JSON now. If supplier contracts or ou
             # Evaluate semantic output
             evaluation = evaluate_footprint_output(footprint, guardrail_stats)
             footprint.evaluation = evaluation
-            return footprint
+            return footprint, sec_info, wiki_info
         except Exception as e:
             logger.warning(f"Error in tool loop turn {step}: {e}")
             break
 
-    return None
+    return None, sec_info, wiki_info
 
 async def extract_hubs_and_suppliers_verified(
     ticker: str,
@@ -634,28 +627,37 @@ async def extract_hubs_and_suppliers_verified(
     sector: str,
     industry: str,
     country: str,
-    city: str
+    city: str,
+    prefetched_sec_info: Optional[Dict[str, Any]] = None,
+    prefetched_wiki_info: Optional[Dict[str, Any]] = None,
 ) -> CompanyFootprint:
     """
     Free (0-LLM-token) development extractor:
-    Actively calls all 3 free MCP tools (SEC EDGAR 10-K, Wikipedia, and Web Search fallback)
-    to attach real URLs, real article snippets, and verbatim citations.
+    Reuses pre-fetched SEC EDGAR 10-K and Wikipedia corpora when available so Langfuse traces
+    never show duplicate SEC/Wikipedia tool calls, and only calls Web Search fallback if needed.
     """
     archetype = infer_archetype_from_metadata(summary, sector, industry)
     country_code = "US" if country == "United States" else country[:2].upper()
     lang = "en"
 
-    # Pre-fetch real citations via all 3 free MCP tools concurrently ($0 cost)
     archetype_query = build_archetype_search_query(name, ticker, archetype, industry)
-    sec_data, wiki_data, web_data = await asyncio.gather(
-        execute_tool_call("fetch_sec_properties", {"ticker": ticker}),
-        execute_tool_call("fetch_wikipedia_facilities", {"company_name": name}),
-        execute_tool_call(
+    if prefetched_sec_info is not None and prefetched_wiki_info is not None:
+        sec_data = prefetched_sec_info
+        wiki_data = prefetched_wiki_info
+        web_data = await execute_tool_call(
             "search_web_sources",
-            {"query": archetype_query, "max_results": 4}
-        ),
-        return_exceptions=True
-    )
+            {"query": archetype_query, "max_results": 4, "_stage": "fallback-extractor"},
+        )
+    else:
+        sec_data, wiki_data, web_data = await asyncio.gather(
+            execute_tool_call("fetch_sec_properties", {"ticker": ticker, "_stage": "stage-0-prefetch"}),
+            execute_tool_call("fetch_wikipedia_facilities", {"company_name": name, "_stage": "stage-0-prefetch"}),
+            execute_tool_call(
+                "search_web_sources",
+                {"query": archetype_query, "max_results": 4, "_stage": "stage-0-prefetch"}
+            ),
+            return_exceptions=True
+        )
     
     sec_info = sec_data if isinstance(sec_data, dict) and sec_data.get("found") else {}
     wiki_info = wiki_data if isinstance(wiki_data, dict) and wiki_data.get("found") else {}
@@ -687,13 +689,32 @@ async def extract_hubs_and_suppliers_verified(
     
     hubs: List[PhysicalHub] = []
     
+    def _extract_first_substantive_sentence(corpus: str, prefer_term: str = "") -> str:
+        if not corpus:
+            return ""
+        # Strip leading SEC section headings like "Item 2. Properties"
+        cleaned = re.sub(r"^Item\s+2[\.\:\-\s]+Properties[\.\:\-\s]*", "", corpus.strip(), flags=re.IGNORECASE)
+        sents = [
+            s.strip()
+            for s in re.split(r"(?<=[.!?])\s+", cleaned)
+            if len(s.strip()) > 35 and not re.match(r"^Item\s+\d+[\.\:\-]?$", s.strip(), re.IGNORECASE)
+        ]
+        if prefer_term:
+            for s in sents:
+                if prefer_term.lower() in s.lower():
+                    return s if s.endswith(".") else f"{s}."
+        if sents:
+            s0 = sents[0]
+            return s0 if s0.endswith(".") else f"{s0}."
+        return ""
+
     # 1. Primary HQ Hub (Verified via SEC 10-K or Wikipedia with real verbatim sentence)
     hq_url = sec_info.get("source_url") or wiki_info.get("source_url") or first_web_url or "https://www.sec.gov"
     hq_source = "sec_10k" if sec_info.get("source_url") else ("wikipedia" if wiki_info.get("source_url") else "web_search")
     hq_quote = (
-        sec_text.split(".")[0].strip() + "."
-        if sec_text
-        else (wiki_text.split(".")[0].strip() + "." if wiki_text else f"Principal corporate operations established in {city}, {country}.")
+        _extract_first_substantive_sentence(sec_text, prefer_term=city)
+        or _extract_first_substantive_sentence(wiki_text, prefer_term=city)
+        or f"Principal corporate operations established in {city}, {country}."
     )
     
     hubs.append(PhysicalHub(
@@ -940,7 +961,7 @@ async def research_company_footprint(ticker: str, force_live: bool = False) -> C
                 logger.warning(f"DB lookup for {clean_ticker} had error: {e}")
 
         # 2. Check Benchmark Database for verified benchmark citations (only if MOCK_MODE and not force_live)
-        if clean_ticker in BENCHMARK_PROFILES and MOCK_MODE and not force_live:
+        if clean_ticker in BENCHMARK_PROFILES and _is_mock_mode() and not force_live:
             data = BENCHMARK_PROFILES[clean_ticker]
             hubs = [PhysicalHub(**h) for h in data["hubs"]]
             suppliers = [
@@ -977,11 +998,13 @@ async def research_company_footprint(ticker: str, force_live: bool = False) -> C
             city = info.get("city", "")
 
             footprint = None
+            prefetched_sec = None
+            prefetched_wiki = None
             detected_arch = infer_archetype_from_metadata(summary, sector, industry)
             # 4. If live mode or force_live, run autonomous ReAct tool loop
-            if force_live or not MOCK_MODE:
+            if force_live or not _is_mock_mode():
                 logger.info(f"Running live autonomous tool loop on Groq Cloud for {clean_ticker}...")
-                footprint = await run_autonomous_tool_loop(
+                footprint, prefetched_sec, prefetched_wiki = await run_autonomous_tool_loop(
                     ticker=clean_ticker,
                     name=name,
                     summary=summary,
@@ -991,7 +1014,7 @@ async def research_company_footprint(ticker: str, force_live: bool = False) -> C
                     city=city
                 )
 
-            # 5. If loop didn't run or failed, use verified deterministic tool extractor
+            # 5. If loop didn't run or failed, use verified deterministic tool extractor (reusing pre-fetched SEC & Wiki)
             if not footprint:
                 footprint = await extract_hubs_and_suppliers_verified(
                     ticker=clean_ticker,
@@ -1000,7 +1023,9 @@ async def research_company_footprint(ticker: str, force_live: bool = False) -> C
                     sector=sector,
                     industry=industry,
                     country=country,
-                    city=city
+                    city=city,
+                    prefetched_sec_info=prefetched_sec,
+                    prefetched_wiki_info=prefetched_wiki,
                 )
 
             if agent_obs is not None and footprint is not None:

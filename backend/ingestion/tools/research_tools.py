@@ -151,8 +151,14 @@ async def fetch_sec_properties(ticker: str, cik: Optional[str] = None) -> Dict[s
 
             item2_text = ""
             if candidates:
-                # Pick the substantive Item 2 body (not the TOC row)
-                item2_text = max(candidates[:3], key=len)[:3000].strip()
+                # Pick the substantive Item 2 body (not the TOC row) and strip the leading "Item 2. Properties" header
+                raw_item2 = max(candidates[:3], key=len)[:3000].strip()
+                item2_text = re.sub(
+                    r"^Item\s+2[\.\:\-\s]+Properties[\.\:\-\s]*",
+                    "",
+                    raw_item2,
+                    flags=re.IGNORECASE,
+                ).strip()
 
             # Also harvest supply-chain / manufacturing sentences from the 10-K so supplier evidence is included
             facility_snippets = []
