@@ -5,6 +5,7 @@ import yfinance as yf
 import numpy as np
 import random
 from agents.client import client, parse_llm_json
+from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.metrics import agent_calls, agent_latency, mistral_errors
 from agents.guardrails import guardrail_risk_agent
 from agents.evaluator import evaluate_agent_output
@@ -132,6 +133,12 @@ async def risk_agent(ticker: str) -> dict:
         if not raw_data:
             return {"error": "No data available"}
 
+        cached_risk, risk_in_hash = await asyncio.to_thread(
+            get_cached_agent_output, ticker, "risk", raw_data
+        )
+        if cached_risk is not None:
+            return cached_risk
+
         response = await asyncio.to_thread(
             client.chat.complete,
             model="mistral-small-latest",
@@ -172,6 +179,7 @@ async def risk_agent(ticker: str) -> dict:
         parsed = parse_llm_json(response.choices[0].message.content)
         clean_res, stats = guardrail_risk_agent(parsed, raw_data, ticker=ticker)
         clean_res["_evaluation"] = evaluate_agent_output("risk", ticker, clean_res, stats)
+        await asyncio.to_thread(save_agent_io_cache, ticker, "risk", raw_data, clean_res, risk_in_hash)
         return clean_res
     except Exception as e:
         mistral_errors.labels(agent_name='risk').inc()

@@ -4,6 +4,7 @@ import os
 import yfinance as yf
 import pandas as pd
 from agents.client import client, parse_llm_json
+from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.metrics import agent_calls, agent_latency, mistral_errors
 from agents.guardrails import guardrail_technical_agent
 from agents.evaluator import evaluate_agent_output
@@ -138,6 +139,12 @@ async def technical_agent(ticker: str) -> dict:
         if not raw_data:
             return {"error": "No price data available"}
 
+        cached_tech, tech_in_hash = await asyncio.to_thread(
+            get_cached_agent_output, ticker, "technical", raw_data
+        )
+        if cached_tech is not None:
+            return cached_tech
+
         response = await asyncio.to_thread(
             client.chat.complete,
             model="mistral-small-latest",
@@ -173,6 +180,7 @@ async def technical_agent(ticker: str) -> dict:
         parsed = parse_llm_json(response.choices[0].message.content)
         clean_res, stats = guardrail_technical_agent(parsed, raw_data)
         clean_res["_evaluation"] = evaluate_agent_output("technical", ticker, clean_res, stats)
+        await asyncio.to_thread(save_agent_io_cache, ticker, "technical", raw_data, clean_res, tech_in_hash)
         return clean_res
     except Exception as e:
         mistral_errors.labels(agent_name='Technical').inc()

@@ -4,6 +4,7 @@ import os
 import yfinance as yf
 import random
 from agents.client import client, parse_llm_json
+from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.metrics import agent_calls, agent_latency, mistral_errors
 from agents.guardrails import guardrail_equity_agent
 from agents.evaluator import evaluate_agent_output
@@ -128,6 +129,16 @@ async def equity_research_agent(ticker: str, consensus: str = None, street_targe
             }
 
         raw_data = await asyncio.to_thread(fetch_equity_data)
+        eq_input_payload = {
+            "raw_data": raw_data,
+            "consensus": consensus,
+            "street_targets": street_targets,
+        }
+        cached_eq, eq_in_hash = await asyncio.to_thread(
+            get_cached_agent_output, ticker, "equity_research", eq_input_payload
+        )
+        if cached_eq is not None:
+            return cached_eq
 
         response = await asyncio.to_thread(
             client.chat.complete,
@@ -169,6 +180,7 @@ async def equity_research_agent(ticker: str, consensus: str = None, street_targe
         if street_targets:
             clean_res["analyst_price_targets"] = street_targets
         clean_res["_evaluation"] = evaluate_agent_output("equity_research", ticker, clean_res, stats)
+        await asyncio.to_thread(save_agent_io_cache, ticker, "equity_research", eq_input_payload, clean_res, eq_in_hash)
         return clean_res
     except Exception as e:
         mistral_errors.labels(agent_name='equity_research').inc()

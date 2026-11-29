@@ -4,6 +4,7 @@ import requests
 from mistralai.client import Mistral
 import os
 from agents.client import client, parse_llm_json
+from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.metrics import agent_calls, agent_latency, mistral_errors
 from agents.guardrails import guardrail_news_agent
 from agents.evaluator import evaluate_agent_output
@@ -36,6 +37,11 @@ async def research_agent(ticker: str) -> dict:
                 ]
             }
 
+        in_payload = {"ticker": ticker.upper().strip()}
+        cached_res, in_hash = await asyncio.to_thread(get_cached_agent_output, ticker, "research_agent", in_payload)
+        if cached_res is not None:
+            return cached_res
+
         response = await asyncio.to_thread(
             client.chat.complete,
             model="mistral-small-latest",
@@ -62,7 +68,7 @@ async def research_agent(ticker: str) -> dict:
                 }
             ]
         )
-        return parse_llm_json(
+        res_out = parse_llm_json(
             response.choices[0].message.content,
             fallback={
                 "company_name": f"{ticker.upper()} Corp",
@@ -73,6 +79,8 @@ async def research_agent(ticker: str) -> dict:
                 "search_queries": [f"{ticker} stock news", f"{ticker} earnings", f"{ticker} supply chain"],
             },
         )
+        await asyncio.to_thread(save_agent_io_cache, ticker, "research_agent", in_payload, res_out, in_hash)
+        return res_out
 
     except Exception as e:
         logger.error(f"Reasearch Agent failed for {ticker}: {e}")
@@ -209,6 +217,27 @@ async def news_agent(ticker: str) -> dict:
                         "temporal_guidance": temporal_meta["temporal_guidance"]
                     })
 
+        # Check if the fetched news articles input for this ticker has changed since the last run
+        news_input_payload = {
+            "ticker": ticker.upper().strip(),
+            "company_name": research.get("company_name"),
+            "articles": [
+                {
+                    "title": a.get("title"),
+                    "source": a.get("source"),
+                    "url": a.get("url"),
+                    "published": a.get("published"),
+                    "temporal_regime": a.get("temporal_regime"),
+                }
+                for a in all_articles[:8]
+            ],
+        }
+        cached_news, news_in_hash = await asyncio.to_thread(
+            get_cached_agent_output, ticker, "news", news_input_payload
+        )
+        if cached_news is not None:
+            return cached_news
+
         response = await asyncio.to_thread(
             client.chat.complete,
             model="mistral-small-latest",
@@ -278,6 +307,7 @@ async def news_agent(ticker: str) -> dict:
         )
         clean_res, stats = guardrail_news_agent(parsed, all_articles)
         clean_res["_evaluation"] = evaluate_agent_output("news", ticker, clean_res, stats)
+        await asyncio.to_thread(save_agent_io_cache, ticker, "news", news_input_payload, clean_res, news_in_hash)
         return clean_res
     except Exception as e:
         mistral_errors.labels(agent_name='news').inc()

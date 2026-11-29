@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from loguru import logger
 
 from agents.client import client, parse_llm_json
+from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.evaluator import evaluate_agent_output
 from agents.metrics import agent_calls, agent_latency
 from ingestion.adapters.geo_feed_adapter import fetch_tri_perspective_mesh
@@ -311,6 +312,16 @@ Return ONLY raw JSON (no markdown) with these exact keys:
   "marketAlpha": "2 sentences of analytical takeaway (incorporating temporal regime impact; no direct buy/sell investment advice)"
 }"""
 
+                if not force_refresh:
+                    cached_rad, rad_in_hash = await asyncio.to_thread(
+                        get_cached_agent_output, clean_t, "contradiction_radar", prompt_payload
+                    )
+                    if cached_rad is not None:
+                        _contradiction_cache[clean_t] = (time.time(), cached_rad)
+                        return cached_rad
+                else:
+                    rad_in_hash = None
+
                 resp = await asyncio.to_thread(
                     client.chat.complete,
                     model="mistral-small-latest",
@@ -345,6 +356,8 @@ Return ONLY raw JSON (no markdown) with these exact keys:
                     base_report["epistemicVerdict"]["marketAlpha"] = parsed["marketAlpha"]
             except Exception as llm_err:
                 logger.warning(f"Contradiction Agent LLM synthesis fallback for {clean_t}: {llm_err}")
+                prompt_payload = {"ticker": clean_t}
+                rad_in_hash = None
 
         stats = {
             "hallucinations_detected": 0,
@@ -354,6 +367,10 @@ Return ONLY raw JSON (no markdown) with these exact keys:
             "completeness": 1.0 if base_report.get("contradictions") else 0.8,
         }
         base_report["_evaluation"] = evaluate_agent_output("contradiction_radar", clean_t, base_report, stats)
+        if not is_mock:
+            await asyncio.to_thread(
+                save_agent_io_cache, clean_t, "contradiction_radar", prompt_payload, base_report, rad_in_hash
+            )
         _contradiction_cache[clean_t] = (time.time(), base_report)
         return base_report
     except Exception as e:

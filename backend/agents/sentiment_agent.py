@@ -5,6 +5,7 @@ import random
 from mistralai.client import Mistral
 import os
 from agents.client import client, parse_llm_json
+from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.metrics import agent_calls, agent_latency, mistral_errors
 from agents.guardrails import guardrail_sentiment_agent
 from agents.evaluator import evaluate_agent_output
@@ -87,6 +88,20 @@ async def sentiment_agent(ticker: str, news_data: dict, consensus: str = None) -
 
         finviz_html = await asyncio.to_thread(fetch_finviz)
 
+        sentiment_input_payload = {
+            "ticker": ticker.upper().strip(),
+            "consensus": consensus,
+            "news_sentiment": news_data.get("overall_sentiment"),
+            "news_themes": news_data.get("key_themes"),
+            "supply_chain_risks": news_data.get("supply_chain_risks"),
+            "finviz_excerpt": finviz_html[:3000],
+        }
+        cached_sent, sent_in_hash = await asyncio.to_thread(
+            get_cached_agent_output, ticker, "sentiment", sentiment_input_payload
+        )
+        if cached_sent is not None:
+            return cached_sent
+
         response = await asyncio.to_thread(
             client.chat.complete,
             model="mistral-small-latest",
@@ -120,7 +135,10 @@ async def sentiment_agent(ticker: str, news_data: dict, consensus: str = None) -
         )
         parsed = parse_llm_json(response.choices[0].message.content)
         clean_res, stats = guardrail_sentiment_agent(parsed)
+        if consensus:
+            clean_res["analyst_consensus"] = consensus
         clean_res["_evaluation"] = evaluate_agent_output("sentiment", ticker, clean_res, stats)
+        await asyncio.to_thread(save_agent_io_cache, ticker, "sentiment", sentiment_input_payload, clean_res, sent_in_hash)
         return clean_res
     except Exception as e:
         mistral_errors.labels(agent_name='Sentiment').inc()

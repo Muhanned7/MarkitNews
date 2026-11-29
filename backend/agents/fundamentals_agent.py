@@ -4,6 +4,7 @@ import os
 import yfinance as yf
 import random
 from agents.client import client, parse_llm_json
+from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.metrics import agent_calls, agent_latency, mistral_errors
 from agents.guardrails import guardrail_fundamentals_agent
 from agents.evaluator import evaluate_agent_output
@@ -109,6 +110,12 @@ async def fundamentals_agent(ticker: str) -> dict:
 
         raw_data = await asyncio.to_thread(fetch_fundamentals)
 
+        cached_fund, fund_in_hash = await asyncio.to_thread(
+            get_cached_agent_output, ticker, "fundamentals", raw_data
+        )
+        if cached_fund is not None:
+            return cached_fund
+
         response = await asyncio.to_thread(
             client.chat.complete,
             model="mistral-small-latest",
@@ -150,6 +157,7 @@ async def fundamentals_agent(ticker: str) -> dict:
         parsed = parse_llm_json(response.choices[0].message.content)
         clean_res, stats = guardrail_fundamentals_agent(parsed, raw_data)
         clean_res["_evaluation"] = evaluate_agent_output("fundamentals", ticker, clean_res, stats)
+        await asyncio.to_thread(save_agent_io_cache, ticker, "fundamentals", raw_data, clean_res, fund_in_hash)
         return clean_res
     except Exception as e:
         mistral_errors.labels(agent_name='fundamentals').inc()

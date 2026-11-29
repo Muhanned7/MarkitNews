@@ -23,6 +23,7 @@ from agents.equity_reasearch_agent import equity_research_agent
 from agents.risk_agent import risk_agent
 from agents.contradiction_agent import contradiction_agent
 from agents.client import client, parse_llm_json
+from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.guardrails import guardrail_equity_research
 from agents.evaluator import evaluate_agent_output
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -442,6 +443,21 @@ async def synthesizer(ticker: str, news: dict, sentiment: dict, fundamentals: di
             return clean_res
 
         logger.info(f"Running agents for {ticker}")
+        synth_input_payload = {
+            "ticker": ticker.upper().strip(),
+            "news_hash": (news or {}).get("_input_hash") or news,
+            "sentiment_hash": (sentiment or {}).get("_input_hash") or sentiment,
+            "fundamentals_hash": (fundamentals or {}).get("_input_hash") or fundamentals,
+            "technical_hash": (technical or {}).get("_input_hash") or technical,
+            "equity_hash": (equity or {}).get("_input_hash") or equity,
+            "risk_hash": (risk or {}).get("_input_hash") or risk,
+        }
+        cached_synth, synth_in_hash = await asyncio.to_thread(
+            get_cached_agent_output, ticker, "portfolio_manager", synth_input_payload
+        )
+        if cached_synth is not None:
+            return cached_synth
+
         try:
             response = await asyncio.to_thread(
                 client.chat.complete,
@@ -508,6 +524,7 @@ async def synthesizer(ticker: str, news: dict, sentiment: dict, fundamentals: di
         if sub_evaluations:
             stats["sub_evaluations"] = sub_evaluations
         clean_res["_evaluation"] = evaluate_agent_output("portfolio_manager", ticker, clean_res, stats)
+        await asyncio.to_thread(save_agent_io_cache, ticker, "portfolio_manager", synth_input_payload, clean_res, synth_in_hash)
         return clean_res
     except Exception as e:
         logger.error(f"Synthesis failed for {ticker}: {e}")
