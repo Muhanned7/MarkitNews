@@ -503,7 +503,7 @@ Evaluate the evidence. If complete, output JSON now. If supplier contracts or ou
                         "role": "tool",
                         "name": fn_name,
                         "tool_call_id": tc.id,
-                        "content": json.dumps(tool_output)[:3000]
+                        "content": json.dumps(tool_output)
                     })
                 messages.append({
                     "role": "user",

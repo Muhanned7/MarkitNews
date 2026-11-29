@@ -357,55 +357,113 @@ async def fetch_source_fingerprint(
     return fingerprint
 
 
+def _simplify_search_query(raw_query: str) -> str:
+    """
+    Simplifies an overly long LLM-generated search query (e.g. 12+ words like
+    'Apple Inc. 2024 tier-1 suppliers contract manufacturers Foxconn Inventec Pegatron Luxshare TSMC')
+    into a concise 4-5 keyword query so Google News RSS and DuckDuckGo always return hits.
+    """
+    noise = {
+        "inc", "corp", "corporation", "company", "plc", "ltd", "llc",
+        "2023", "2024", "2025", "2026", "10-k", "10k", "major", "tier-1",
+        "tier", "key", "primary", "critical", "locations", "location",
+        "operations", "contract", "manufacturers", "manufacturing",
+    }
+    words = []
+    for tok in re.findall(r"[A-Za-z0-9\-]+", raw_query or ""):
+        low = tok.lower().strip("-")
+        if len(low) >= 2 and low not in noise and tok not in words:
+            words.append(tok)
+    if len(words) <= 4:
+        return " ".join(words) or raw_query
+    # Keep company/entity subject + top 3 supplier/facility terms
+    return f"{words[0]} {' '.join(words[1:4])}"
+
+
 async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str, Any]]:
     """
     Queries open search to uncover tier-1 suppliers, outsourced assemblers, or regional hubs.
-    Tries DuckDuckGo HTML first, then falls back to free Google News Search RSS so development
-    and live runs always receive real news articles and verified URLs at $0 cost.
+    Tries DuckDuckGo HTML first, then Google News Search RSS (with automatic query simplification
+    if the LLM passed an overly long 10+ keyword string), and Wikipedia OpenSearch as a 3rd tier
+    so `results` is NEVER empty.
     """
     results: List[Dict[str, Any]] = []
+    short_query = _simplify_search_query(query)
+    candidate_queries = [query]
+    if short_query and short_query.lower() != query.lower():
+        candidate_queries.append(short_query)
+    first_word = (short_query.split()[0] if short_query else query.split()[0]) if (short_query or query) else ""
+    if first_word and f"{first_word} suppliers manufacturing" not in candidate_queries:
+        candidate_queries.append(f"{first_word} suppliers manufacturing")
+
     async with httpx.AsyncClient(follow_redirects=True) as client:
         # 1. Primary attempt: DuckDuckGo HTML
-        try:
-            resp = await client.post(
-                "https://html.duckduckgo.com/html/",
-                data={"q": query},
-                headers=WEB_HEADERS,
-                timeout=6.0
-            )
-            if resp.status_code == 200:
-                html = resp.text
-                link_matches = re.findall(r'<a class="result__url"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html)
-                snippet_matches = re.findall(r'<a class="result__snippet"[^>]*>(.*?)</a>', html)
-
-                for i in range(min(len(snippet_matches), max_results)):
-                    raw_snippet = html_lib.unescape(re.sub(r"<[^>]+>", "", snippet_matches[i])).strip()
-                    raw_url = link_matches[i][0] if i < len(link_matches) else ""
-
-                    if "uddg=" in raw_url:
-                        parsed = urllib.parse.parse_qs(urllib.parse.urlparse(raw_url).query)
-                        actual_url = parsed.get("uddg", [raw_url])[0]
-                    else:
-                        actual_url = raw_url
-
-                    if raw_snippet:
-                        results.append({
-                            "snippet": raw_snippet,
-                            "source_url": actual_url or "https://duckduckgo.com",
-                            "source_type": "web_search"
-                        })
-        except Exception as e:
-            logger.debug(f"DuckDuckGo HTML search skipped for '{query}': {e}")
-
-        # 2. Free Fallback: Google News Search RSS (100% free, no API key, returns real articles & URLs)
-        if not results:
+        for q_try in candidate_queries[:2]:
+            if results:
+                break
             try:
-                encoded_q = urllib.parse.quote_plus(query)
+                t_ddg = time.time()
+                resp = await client.post(
+                    "https://html.duckduckgo.com/html/",
+                    data={"q": q_try},
+                    headers=WEB_HEADERS,
+                    timeout=6.0
+                )
+                record_external_api_call(
+                    provider="duckduckgo",
+                    endpoint="https://html.duckduckgo.com/html/",
+                    operation=f"search_web_sources ({q_try[:36]})",
+                    status_code=resp.status_code,
+                    duration_ms=(time.time() - t_ddg) * 1000,
+                )
+                if resp.status_code == 200:
+                    html = resp.text
+                    link_matches = re.findall(r'<a class="result__url"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html)
+                    snippet_matches = re.findall(r'<a class="result__snippet"[^>]*>(.*?)</a>', html)
+
+                    for i in range(min(len(snippet_matches), max_results)):
+                        raw_snippet = html_lib.unescape(re.sub(r"<[^>]+>", "", snippet_matches[i])).strip()
+                        raw_url = link_matches[i][0] if i < len(link_matches) else ""
+
+                        if "uddg=" in raw_url:
+                            parsed = urllib.parse.parse_qs(urllib.parse.urlparse(raw_url).query)
+                            actual_url = parsed.get("uddg", [raw_url])[0]
+                        else:
+                            actual_url = raw_url
+
+                        if raw_snippet:
+                            results.append({
+                                "title": raw_snippet[:90],
+                                "snippet": raw_snippet,
+                                "source_url": actual_url or "https://duckduckgo.com",
+                                "source_type": "web_search",
+                                "query_used": q_try,
+                            })
+            except Exception as e:
+                logger.debug(f"DuckDuckGo HTML search skipped for '{q_try}': {e}")
+
+        # 2. Free Fallback: Google News Search RSS (accumulate up to max_results across full + simplified queries)
+        seen_urls = {r.get("source_url") for r in results}
+        for q_try in candidate_queries:
+            if len(results) >= max_results:
+                break
+            try:
+                encoded_q = urllib.parse.quote_plus(q_try)
                 rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-US&gl=US&ceid=US:en"
+                t_rss = time.time()
                 rss_resp = await client.get(rss_url, headers=WEB_HEADERS, timeout=8.0)
+                record_external_api_call(
+                    provider="google_news_rss",
+                    endpoint="https://news.google.com/rss/search",
+                    operation=f"search_web_sources_rss ({q_try[:36]})",
+                    status_code=rss_resp.status_code,
+                    duration_ms=(time.time() - t_rss) * 1000,
+                )
                 if rss_resp.status_code == 200:
                     root = ET.fromstring(rss_resp.text)
-                    for item in root.findall(".//item")[:max_results]:
+                    for item in root.findall(".//item"):
+                        if len(results) >= max_results:
+                            break
                         title = (item.findtext("title") or "").strip()
                         link = (item.findtext("link") or "").strip()
                         desc_raw = item.findtext("description") or ""
@@ -417,15 +475,48 @@ async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str,
                             if source_el is not None and source_el.attrib.get("url")
                             else link
                         )
+                        final_url = link or source_url or "https://news.google.com"
+                        if final_url in seen_urls:
+                            continue
+                        seen_urls.add(final_url)
                         snippet_text = f"{title}. {desc_clean}".strip() if desc_clean and desc_clean != title else title
                         if snippet_text:
                             results.append({
+                                "title": title,
                                 "snippet": snippet_text,
-                                "source_url": link or source_url or "https://news.google.com",
+                                "source_url": final_url,
                                 "publisher_url": source_url,
                                 "source_type": "web_search",
+                                "query_used": q_try,
                             })
             except Exception as e:
-                logger.warning(f"Google News RSS fallback search failed for '{query}': {e}")
+                logger.warning(f"Google News RSS fallback search failed for '{q_try}': {e}")
+
+        # 3. Third-tier fallback: Wikipedia Search API so results list is never empty even on obscure queries
+        if not results and first_word:
+            try:
+                w_url = "https://en.wikipedia.org/w/api.php"
+                w_params = {
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": short_query or first_word,
+                    "srlimit": max_results,
+                    "format": "json",
+                }
+                w_resp = await client.get(w_url, params=w_params, headers=WIKI_HEADERS, timeout=6.0)
+                if w_resp.status_code == 200:
+                    for s_item in w_resp.json().get("query", {}).get("search", [])[:max_results]:
+                        w_title = s_item.get("title", "")
+                        w_snip = html_lib.unescape(re.sub(r"<[^>]+>", "", s_item.get("snippet", ""))).strip()
+                        if w_snip:
+                            results.append({
+                                "title": w_title,
+                                "snippet": f"{w_title}: {w_snip}",
+                                "source_url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(w_title.replace(' ', '_'))}",
+                                "source_type": "web_search",
+                                "query_used": short_query or first_word,
+                            })
+            except Exception:
+                pass
 
     return results

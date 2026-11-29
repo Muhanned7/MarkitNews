@@ -357,16 +357,46 @@ def record_llm_generation(
     ]
 
     serializable_messages = []
+    tool_outputs_received = []
     for m in (messages or []):
         if isinstance(m, dict):
-            serializable_messages.append(m)
+            msg_copy = dict(m)
+            # If this is a tool response message, also parse its JSON content so Langfuse displays structured tool results
+            if msg_copy.get("role") == "tool" and isinstance(msg_copy.get("content"), str):
+                try:
+                    parsed_tool_content = json.loads(msg_copy["content"])
+                    msg_copy["tool_output"] = parsed_tool_content
+                    tool_outputs_received.append({
+                        "tool_name": msg_copy.get("name"),
+                        "tool_call_id": msg_copy.get("tool_call_id"),
+                        "output": parsed_tool_content,
+                    })
+                except Exception:
+                    tool_outputs_received.append({
+                        "tool_name": msg_copy.get("name"),
+                        "tool_call_id": msg_copy.get("tool_call_id"),
+                        "output": msg_copy.get("content"),
+                    })
+            serializable_messages.append(msg_copy)
         else:
-            serializable_messages.append(
-                {
-                    "role": getattr(m, "role", "assistant"),
-                    "content": getattr(m, "content", ""),
-                }
-            )
+            # Handle ChatCompletionMessage objects from previous assistant tool-call turns
+            m_role = getattr(m, "role", "assistant")
+            m_content = getattr(m, "content", "") or ""
+            m_tcs = getattr(m, "tool_calls", None) or []
+            msg_dict: Dict[str, Any] = {
+                "role": m_role,
+                "content": m_content,
+            }
+            if m_tcs:
+                msg_dict["tool_calls"] = [
+                    {
+                        "id": getattr(tc, "id", ""),
+                        "name": getattr(getattr(tc, "function", None), "name", ""),
+                        "arguments": getattr(getattr(tc, "function", None), "arguments", ""),
+                    }
+                    for tc in m_tcs
+                ]
+            serializable_messages.append(msg_dict)
 
     output_payload: Dict[str, Any] = {
         "role": "assistant",
@@ -412,15 +442,19 @@ def record_llm_generation(
     lf = get_langfuse()
     if lf is not None:
         try:
+            gen_input_payload: Dict[str, Any] = {
+                "step_number": step_number,
+                "tools_available": trace_payload["input"]["tools"],
+                "messages": serializable_messages,
+            }
+            if tool_outputs_received:
+                gen_input_payload["tool_outputs_fed_to_agent"] = tool_outputs_received
+
             gen = lf.start_observation(
                 name=obs_gen_name,
                 as_type="generation",
                 model=model,
-                input={
-                    "step_number": step_number,
-                    "tools_available": trace_payload["input"]["tools"],
-                    "messages": serializable_messages,
-                },
+                input=gen_input_payload,
                 output=output_payload,
                 usage_details={
                     "input": int(prompt_tokens),
