@@ -380,13 +380,201 @@ def _simplify_search_query(raw_query: str) -> str:
     return f"{words[0]} {' '.join(words[1:4])}"
 
 
-async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str, Any]]:
+import asyncio
+import html as html_lib
+import re
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+from typing import Any, Dict, List, Tuple
+
+import httpx
+import numpy as np
+from googlenewsdecoder import gnews_decoder_async
+from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+
+async def _resolve_google_news_url(url: str) -> str:
+    """Asynchronously decodes Google News RSS wrapper URLs into the real publisher URL."""
+    if "news.google.com/rss/articles/" not in url and "news.google.com/read/" not in url:
+        return url
+    try:
+        decoded = await gnews_decoder_async(url, interval=0.5, timeout=10.0)
+        if isinstance(decoded, dict) and decoded.get("success") and decoded.get("decoded_url"):
+            return decoded["decoded_url"]
+        logger.warning(f"Decoder returned non-success for {url[:60]}: {decoded}")
+    except Exception as e:
+        logger.warning(f"Google News URL decode exception: {e}")
+    return url
+
+
+def expand_query_with_doc_terms(
+    query: str,
+    text: str,
+    embed_model=EMBED_MODEL,
+    top_k_terms: int = 6,
+    min_sim: float = 0.30,
+) -> Tuple[str, List[Tuple[str, float]]]:
     """
-    Queries open search to uncover tier-1 suppliers, outsourced assemblers, or regional hubs.
-    Tries DuckDuckGo HTML first, then Google News Search RSS (with automatic query simplification
-    if the LLM passed an overly long 10+ keyword string), and Wikipedia OpenSearch as a 3rd tier
-    so `results` is NEVER empty.
+    Extracts 1-2 word domain terms from `text` with dense cosine similarity >= `min_sim`
+    to `query`, returning (expanded_query, [(term, sim_score), ...]).
     """
+    cv = CountVectorizer(ngram_range=(1, 2), stop_words="english", max_features=150)
+    try:
+        cv.fit([text])
+    except ValueError:
+        return query, []
+
+    candidates = list(cv.get_feature_names_out())
+    if not candidates:
+        return query, []
+
+    vecs = embed_model.encode([query] + candidates, normalize_embeddings=True, show_progress_bar=False)
+    q_vec, cand_vecs = vecs[0], vecs[1:]
+    sims = cand_vecs @ q_vec
+
+    matched: List[Tuple[str, float]] = []
+    q_lower = query.lower()
+    for idx in np.argsort(sims)[::-1]:
+        score = float(sims[idx])
+        if score < min_sim:
+            break
+        term = candidates[idx]
+        if term not in q_lower:
+            matched.append((term, round(score, 3)))
+        if len(matched) >= top_k_terms:
+            break
+
+    if not matched:
+        return query, []
+
+    expanded_query = f"{query} {' '.join(t for t, _ in matched)}"
+    return expanded_query, matched
+
+def score_chunks_hybrid_and_expanded(
+    text: str,
+    query: str,
+    max_chars: int = 3000,
+    min_term_sim: float = 0.30,
+) -> Dict[str, Any]:
+    chunks = _chunk_text(text, target_chars=500)
+    if not chunks:
+        return {
+            "extracted_content": text[:max_chars],
+            "expanded_terms": [],
+            "raw_top_tfidf": 0.0,
+            "expanded_top_tfidf": 0.0,
+            "dense_top_score": 0.0,
+            "hybrid_top_score": 0.0,
+        }
+
+    # 1. KeyBERT-style candidate expansion from full page text
+    expanded_query, matched_terms = expand_query_with_doc_terms(
+        query, text, top_k_terms=6, min_sim=min_term_sim
+    )
+
+    # 2. TF-IDF scores (raw vs expanded)
+    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+    tfidf_matrix = vectorizer.fit_transform([query, expanded_query] + chunks)
+    raw_tfidf = cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[2:]).flatten()
+    exp_tfidf = cosine_similarity(tfidf_matrix[1:2], tfidf_matrix[2:]).flatten()
+
+    # 3. Direct Dense Chunk Cosine Similarity
+    chunk_vecs = EMBED_MODEL.encode([query] + chunks, normalize_embeddings=True, show_progress_bar=False)
+    dense_scores = np.clip(chunk_vecs[1:] @ chunk_vecs[0], 0.0, 1.0)
+
+    # 4. Hybrid score: 60% Dense Chunk Similarity + 40% Expanded TF-IDF
+    hybrid_scores = (0.6 * dense_scores) + (0.4 * exp_tfidf)
+
+    ranked = [(float(hybrid_scores[i]), i, chunks[i]) for i in range(len(chunks))]
+    ranked.sort(key=lambda x: x[0], reverse=True)
+
+    selected, total_len = [], 0
+    for _, idx, chunk in ranked:
+        if total_len + len(chunk) + 2 > max_chars:
+            continue
+        selected.append((idx, chunk))
+        total_len += len(chunk) + 2
+
+    selected.sort(key=lambda x: x[0])
+    return {
+        "extracted_content": "\n\n".join(c for _, c in selected),
+        "expanded_terms": matched_terms,
+        "raw_top_tfidf": round(float(np.max(raw_tfidf)), 4),
+        "expanded_top_tfidf": round(float(np.max(exp_tfidf)), 4),
+        "dense_top_score": round(float(np.max(dense_scores)), 4),
+        "hybrid_top_score": round(float(np.max(hybrid_scores)), 4),
+    }
+
+
+
+
+
+async def _enrich_single_result(
+    client: httpx.AsyncClient,
+    item: Dict[str, Any],
+    query: str,
+    max_chars_per_page: int,
+    semaphore: asyncio.Semaphore,
+) -> Dict[str, Any]:
+    raw_url = item.get("source_url", "")
+    snippet = item.get("snippet", "")
+
+    if not raw_url or "duckduckgo.com" in raw_url:
+        return {**item, "extracted_content": snippet, "extract_status": "skipped_no_url"}
+
+    # Decode Google News wrapper URL -> real article URL
+    target_url = await _resolve_google_news_url(raw_url)
+    print(f"  [URL RESOLVED] {target_url}")
+
+    async with semaphore:
+        t_start = time.time()
+        try:
+            resp = await client.get(target_url, headers=WEB_HEADERS, timeout=10.0)
+            record_external_api_call(
+                provider="web_scraper",
+                endpoint=target_url[:80],
+                operation="extract_webpage_content",
+                status_code=resp.status_code,
+                duration_ms=(time.time() - t_start) * 1000,
+            )
+            if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", "").lower():
+                clean_text = _clean_html_to_text(resp.text)
+                if len(clean_text) > 150:
+                    scored = score_chunks_hybrid_and_expanded(
+                        clean_text, query=query, max_chars=max_chars_per_page
+                    )
+                    return {
+                        **item,
+                        "resolved_url": str(resp.url),
+                        "raw_text_length": len(clean_text),
+                        "extract_status": "success",
+                        **scored,
+                    }
+        except Exception as e:
+            logger.debug(f"Extraction failed for '{target_url}': {e}")
+
+    return {
+        **item,
+        "resolved_url": target_url,
+        "raw_text_length": 0,
+        "extracted_content": snippet,
+        "expanded_terms": [],
+        "raw_top_tfidf": 0.0,
+        "expanded_top_tfidf": 0.0,
+        "dense_top_score": 0.0,
+        "hybrid_top_score": 0.0,
+        "extract_status": "fallback_to_snippet",
+    }
+
+
+async def search_web_sources(
+    query: str,
+    max_results: int = 4,
+    extract_content: bool = True,
+    max_chars_per_page: int = 3000,
+) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     short_query = _simplify_search_query(query)
     candidate_queries = [query]
@@ -397,7 +585,7 @@ async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str,
         candidate_queries.append(f"{first_word} suppliers manufacturing")
 
     async with httpx.AsyncClient(follow_redirects=True) as client:
-        # 1. Primary attempt: DuckDuckGo HTML
+        # 1. DuckDuckGo HTML
         for q_try in candidate_queries[:2]:
             if results:
                 break
@@ -407,7 +595,7 @@ async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str,
                     "https://html.duckduckgo.com/html/",
                     data={"q": q_try},
                     headers=WEB_HEADERS,
-                    timeout=6.0
+                    timeout=6.0,
                 )
                 record_external_api_call(
                     provider="duckduckgo",
@@ -424,7 +612,6 @@ async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str,
                     for i in range(min(len(snippet_matches), max_results)):
                         raw_snippet = html_lib.unescape(re.sub(r"<[^>]+>", "", snippet_matches[i])).strip()
                         raw_url = link_matches[i][0] if i < len(link_matches) else ""
-
                         if "uddg=" in raw_url:
                             parsed = urllib.parse.parse_qs(urllib.parse.urlparse(raw_url).query)
                             actual_url = parsed.get("uddg", [raw_url])[0]
@@ -442,7 +629,7 @@ async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str,
             except Exception as e:
                 logger.debug(f"DuckDuckGo HTML search skipped for '{q_try}': {e}")
 
-        # 2. Free Fallback: Google News Search RSS (accumulate up to max_results across full + simplified queries)
+        # 2. Google News Search RSS
         seen_urls = {r.get("source_url") for r in results}
         for q_try in candidate_queries:
             if len(results) >= max_results:
@@ -492,7 +679,7 @@ async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str,
             except Exception as e:
                 logger.warning(f"Google News RSS fallback search failed for '{q_try}': {e}")
 
-        # 3. Third-tier fallback: Wikipedia Search API so results list is never empty even on obscure queries
+        # 3. Wikipedia Search API
         if not results and first_word:
             try:
                 w_url = "https://en.wikipedia.org/w/api.php"
@@ -519,4 +706,14 @@ async def search_web_sources(query: str, max_results: int = 4) -> List[Dict[str,
             except Exception:
                 pass
 
+        # 4. Concurrent Webpage Extraction + Hybrid/Expanded Scoring
+        if extract_content and results:
+            semaphore = asyncio.Semaphore(4)
+            tasks = [
+                _enrich_single_result(client, item, query, max_chars_per_page, semaphore)
+                for item in results
+            ]
+            results = await asyncio.gather(*tasks)
+
     return results
+
