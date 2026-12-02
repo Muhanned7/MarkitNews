@@ -14,12 +14,13 @@ RUN pip install --index-url https://download.pytorch.org/whl/cpu torch
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-# Bake the embedding model into the image so cold starts never download from Hugging Face.
+# Bake the embedding model into /opt/embed-model so cold starts load directly from disk
+# without any Hugging Face Hub metadata lookups or cache lockfiles.
 ENV HF_HOME=/opt/hf-cache \
-    EMBED_MODEL_NAME=sentence-transformers/all-MiniLM-L6-v2 \
+    EMBED_MODEL_NAME=/opt/embed-model \
     TOKENIZERS_PARALLELISM=false
-RUN python -c "import os; from sentence_transformers import SentenceTransformer; SentenceTransformer(os.environ['EMBED_MODEL_NAME'], device='cpu')"
-# Runtime: load only from the baked cache, never hit the network.
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu').save('/opt/embed-model')" && rm -rf /opt/hf-cache
+# Runtime: load only from the baked model directory, never hit the network.
 ENV HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 
