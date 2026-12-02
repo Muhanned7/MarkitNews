@@ -4,11 +4,22 @@ import html as html_lib
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
+import os
+import threading
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 import httpx
+import numpy as np
 from loguru import logger
+from googlenewsdecoder import gnews_decoder_async
+from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
 from agents.api_monitor import record_external_api_call
+
+try:
+    import trafilatura
+except ImportError:  # optional: falls back to regex HTML cleaning
+    trafilatura = None
 
 SEC_HEADERS = {
     "User-Agent": "MarketPulseResearch/1.0 (contact: research@marketpulse.local)",
@@ -380,19 +391,83 @@ def _simplify_search_query(raw_query: str) -> str:
     return f"{words[0]} {' '.join(words[1:4])}"
 
 
-import asyncio
-import html as html_lib
-import re
-import time
-import urllib.parse
-import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Tuple
+# ---------------------------------------------------------------------------
+# Dense embedding model (lazy, thread-safe singleton)
+# ---------------------------------------------------------------------------
+# Loaded on first use instead of at import time so a model/download problem can
+# never crash app startup. The Docker image pre-downloads the weights, so in
+# production this is a local disk load (~1-2s), not a network fetch.
+EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2")
+_embed_model = None
+_embed_model_failed = False
+_embed_model_lock = threading.Lock()
 
-import httpx
-import numpy as np
-from googlenewsdecoder import gnews_decoder_async
-from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
+
+def get_embed_model():
+    """Returns the shared SentenceTransformer, or None if it can't be loaded.
+
+    Callers must handle None by falling back to TF-IDF-only scoring.
+    """
+    global _embed_model, _embed_model_failed
+    if _embed_model is not None or _embed_model_failed:
+        return _embed_model
+    with _embed_model_lock:
+        if _embed_model is None and not _embed_model_failed:
+            try:
+                from sentence_transformers import SentenceTransformer  # heavy import (torch)
+
+                t0 = time.time()
+                _embed_model = SentenceTransformer(EMBED_MODEL_NAME, device="cpu")
+                logger.info(f"Embedding model '{EMBED_MODEL_NAME}' loaded in {time.time() - t0:.1f}s")
+            except Exception as e:
+                _embed_model_failed = True
+                logger.error(f"Embedding model load failed; using TF-IDF-only scoring: {e}")
+    return _embed_model
+
+
+def warmup_embed_model() -> bool:
+    """Eagerly loads the model (call from app startup in a background thread)."""
+    return get_embed_model() is not None
+
+
+# ---------------------------------------------------------------------------
+# Page text extraction + chunking
+# ---------------------------------------------------------------------------
+def _clean_html_to_text(raw_html: str) -> str:
+    if trafilatura is not None:
+        try:
+            extracted = trafilatura.extract(raw_html, include_comments=False, include_tables=True)
+            if extracted and len(extracted.strip()) > 150:
+                return extracted.strip()
+        except Exception as e:
+            logger.debug(f"trafilatura extract failed, using regex fallback: {e}")
+
+    text = re.sub(
+        r"<(script|style|nav|footer|header|aside|noscript|svg|form)[^>]*>.*?</\1>",
+        " ",
+        raw_html,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    text = re.sub(r"</(p|div|h[1-6]|li|tr|br)>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html_lib.unescape(text)
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
+    return "\n".join(line for line in lines if len(line) > 25)
+
+
+def _chunk_text(text: str, target_chars: int = 500) -> List[str]:
+    raw_paras = [p.strip() for p in text.split("\n") if len(p.strip()) > 25]
+    chunks, buf, buf_len = [], [], 0
+    for para in raw_paras:
+        if buf and buf_len + len(para) > target_chars:
+            chunks.append("\n".join(buf))
+            buf, buf_len = [para], len(para)
+        else:
+            buf.append(para)
+            buf_len += len(para) + 1
+    if buf:
+        chunks.append("\n".join(buf))
+    return chunks
 
 
 async def _resolve_google_news_url(url: str) -> str:
@@ -412,7 +487,7 @@ async def _resolve_google_news_url(url: str) -> str:
 def expand_query_with_doc_terms(
     query: str,
     text: str,
-    embed_model=EMBED_MODEL,
+    embed_model=None,
     top_k_terms: int = 6,
     min_sim: float = 0.30,
 ) -> Tuple[str, List[Tuple[str, float]]]:
@@ -420,6 +495,10 @@ def expand_query_with_doc_terms(
     Extracts 1-2 word domain terms from `text` with dense cosine similarity >= `min_sim`
     to `query`, returning (expanded_query, [(term, sim_score), ...]).
     """
+    embed_model = embed_model or get_embed_model()
+    if embed_model is None:
+        return query, []
+
     cv = CountVectorizer(ngram_range=(1, 2), stop_words="english", max_features=150)
     try:
         cv.fit([text])
@@ -481,11 +560,15 @@ def score_chunks_hybrid_and_expanded(
     exp_tfidf = cosine_similarity(tfidf_matrix[1:2], tfidf_matrix[2:]).flatten()
 
     # 3. Direct Dense Chunk Cosine Similarity
-    chunk_vecs = EMBED_MODEL.encode([query] + chunks, normalize_embeddings=True, show_progress_bar=False)
-    dense_scores = np.clip(chunk_vecs[1:] @ chunk_vecs[0], 0.0, 1.0)
-
-    # 4. Hybrid score: 60% Dense Chunk Similarity + 40% Expanded TF-IDF
-    hybrid_scores = (0.6 * dense_scores) + (0.4 * exp_tfidf)
+    model = get_embed_model()
+    if model is not None:
+        chunk_vecs = model.encode([query] + chunks, normalize_embeddings=True, show_progress_bar=False)
+        dense_scores = np.clip(chunk_vecs[1:] @ chunk_vecs[0], 0.0, 1.0)
+        # 4. Hybrid score: 60% Dense Chunk Similarity + 40% Expanded TF-IDF
+        hybrid_scores = (0.6 * dense_scores) + (0.4 * exp_tfidf)
+    else:
+        dense_scores = np.zeros(len(chunks))
+        hybrid_scores = exp_tfidf
 
     ranked = [(float(hybrid_scores[i]), i, chunks[i]) for i in range(len(chunks))]
     ranked.sort(key=lambda x: x[0], reverse=True)
@@ -526,7 +609,7 @@ async def _enrich_single_result(
 
     # Decode Google News wrapper URL -> real article URL
     target_url = await _resolve_google_news_url(raw_url)
-    print(f"  [URL RESOLVED] {target_url}")
+    logger.debug(f"[URL RESOLVED] {target_url}")
 
     async with semaphore:
         t_start = time.time()
@@ -542,8 +625,11 @@ async def _enrich_single_result(
             if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", "").lower():
                 clean_text = _clean_html_to_text(resp.text)
                 if len(clean_text) > 150:
-                    scored = score_chunks_hybrid_and_expanded(
-                        clean_text, query=query, max_chars=max_chars_per_page
+                    scored = await asyncio.to_thread(
+                        score_chunks_hybrid_and_expanded,
+                        clean_text,
+                        query,
+                        max_chars_per_page,
                     )
                     return {
                         **item,

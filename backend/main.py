@@ -158,6 +158,15 @@ async def _on_startup_bootstrap_admin():
     await asyncio.to_thread(ensure_developer_admin_account)
 
 
+@app.on_event("startup")
+async def _on_startup_warm_embed_model():
+    # Load the dense embedding model off the event loop so the first web-research
+    # request isn't slowed by it. Fire-and-forget: startup never waits or fails on this.
+    from ingestion.tools.research_tools import warmup_embed_model
+
+    asyncio.get_running_loop().run_in_executor(None, warmup_embed_model)
+
+
 class RegisterRequest(BaseModel):
     email: str
     password: str

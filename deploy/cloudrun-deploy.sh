@@ -33,7 +33,7 @@ gcloud run deploy "$API_SERVICE" \
   --region "$REGION" \
   --allow-unauthenticated \
   --env-vars-file deploy/backend.env.yaml \
-  --memory 1Gi --cpu 1 \
+  --memory 2Gi --cpu 1 \
   --min-instances 0 --max-instances 1 \
   --timeout 300 \
   --quiet
