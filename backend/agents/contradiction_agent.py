@@ -225,6 +225,7 @@ async def contradiction_agent(
     equity: Optional[Dict[str, Any]] = None,
     risk: Optional[Dict[str, Any]] = None,
     force_refresh: bool = False,
+    footprint: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Runs the live Multi-Perspective Contradiction & Epistemic Arbiter Agent for `ticker`.
@@ -243,7 +244,7 @@ async def contradiction_agent(
             return cached_val
 
     try:
-        footprint = await research_company_footprint(clean_t, force_live=False)
+        footprint = footprint if footprint is not None else await research_company_footprint(clean_t, force_live=False)
         mesh = await fetch_tri_perspective_mesh(clean_t, footprint=footprint, max_items_per_tier=3)
 
         base_report = _build_deterministic_arbiter_from_mesh(

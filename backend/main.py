@@ -645,8 +645,17 @@ async def analyse(ticker: str, nocache: Optional[int] = 0, user: dict = Depends(
                     return "buy", {}
             authoritative_consensus, street_price_targets = await asyncio.to_thread(fetch_consensus_and_targets)
 
+        # Stage 0: Resolve verified corporate footprint first so news_agent and contradiction_agent share one source of truth
         try:
-            news = await news_agent(ticker_clean)
+            footprint_obj = await research_company_footprint(ticker_clean, force_live=False)
+            footprint_data = footprint_obj.model_dump() if footprint_obj is not None else None
+        except Exception as fp_err:
+            logger.warning(f"Footprint lookup fallback for {ticker_clean}: {fp_err}")
+            footprint_obj = None
+            footprint_data = None
+
+        try:
+            news = await news_agent(ticker_clean, footprint=footprint_obj)
         except Exception as news_err:
             logger.error(f"News agent fallback for {ticker_clean}: {news_err}")
             news = {
@@ -697,17 +706,9 @@ async def analyse(ticker: str, nocache: Optional[int] = 0, user: dict = Depends(
         equity = unwrap_agent(agent_results[3], "equity")
         risk = unwrap_agent(agent_results[4], "risk")
 
-        # Resolve corporate footprint so the Analysis page Footprint tab renders immediately
-        try:
-            footprint_obj = await research_company_footprint(ticker_clean, force_live=False)
-            footprint_data = footprint_obj.model_dump() if footprint_obj is not None else None
-        except Exception as fp_err:
-            logger.warning(f"Footprint lookup fallback for {ticker_clean}: {fp_err}")
-            footprint_data = None
-
         # Run Live Contradiction & Epistemic Arbiter Agent grounded on footprint, Tri-Perspective feeds, and agent outputs
         try:
-            radar = await contradiction_agent(ticker_clean, news=news, equity=equity, risk=risk)
+            radar = await contradiction_agent(ticker_clean, news=news, equity=equity, risk=risk, footprint=footprint_obj)
         except Exception as rad_err:
             logger.warning(f"Contradiction agent fallback for {ticker_clean}: {rad_err}")
             radar = None

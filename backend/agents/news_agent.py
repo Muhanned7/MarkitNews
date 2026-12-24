@@ -1,8 +1,8 @@
 import asyncio
 import json
 import requests
-from mistralai.client import Mistral
 import os
+from typing import Any, Dict, List, Optional
 from agents.client import client, parse_llm_json
 from agents.agent_io_cache import get_cached_agent_output, save_agent_io_cache
 from agents.metrics import agent_calls, agent_latency, mistral_errors
@@ -16,78 +16,65 @@ import time
 def _is_mock_mode() -> bool:
     return os.environ.get("MOCK_MODE", "false").lower() == "true"
 
-async def research_agent(ticker: str) -> dict:
-    logger.info(f"Research requested for {ticker}")
-    try:
-        logger.info(f"Running Research agents for {ticker}")
-        if _is_mock_mode():
-            await asyncio.sleep(0.4)
-            return {
-                "company_name": f"{ticker.upper()} Corp",
-                "sector": "Technology",
-                "key_suppliers": ["TSMC", "ASML", "Samsung Electronics"],
-                "raw_materials": ["Silicon", "Neon Gas", "Lithium"],
-                "key_countries": ["Taiwan", "USA", "South Korea", "China"],
-                "search_queries": [
-                    f"{ticker} supply chain risks",
-                    f"{ticker} semiconductor policy impact",
-                    f"{ticker} raw material costs",
-                    f"{ticker} expansion in Asia",
-                    f"{ticker} government contracts"
-                ]
-            }
 
-        in_payload = {"ticker": ticker.upper().strip()}
-        cached_res, in_hash = await asyncio.to_thread(get_cached_agent_output, ticker, "research_agent", in_payload)
-        if cached_res is not None:
-            return cached_res
+def _extract_footprint_context(ticker: str, footprint: Optional[Any]) -> Dict[str, Any]:
+    """
+    Extracts verified company, sector, hub, and Tier-1 supplier context from a
+    `CompanyFootprint` (Pydantic model or dict) and builds 3 grounded news queries
+    deterministically — replacing the retired ungrounded `research_agent` LLM call.
+    """
+    clean_t = ticker.upper().strip()
 
-        response = await asyncio.to_thread(
-            client.chat.complete,
-            model="mistral-small-latest",
-            agent_name="research_agent",
-            ticker=ticker,
-            messages=[
-                {
-                    "role": "system",
-                    "content": """You are a financial research analyst. Given a stock ticker, return a JSON object with these exact keys:
-                    {
-                        "company_name": "full company name",
-                        "sector": "sector",
-                        "key_suppliers": ["supplier1", "supplier2"],
-                        "raw_materials": ["material1", "material2"],
-                        "key_countries": ["country1", "country2"],
-                        "search_queries": ["query1", "query2", "query3", "query4", "query5"]
-                    }
-                    search_queries should be specific NewsAPI-ready queries that would surface relevant news about the company, its supply chain, policy risks, and market conditions.
-                    Return only raw JSON, no markdown."""
-                },
-                {
-                    "role": "user",
-                    "content": f"Research this ticker: {ticker}"
-                }
-            ]
-        )
-        res_out = parse_llm_json(
-            response.choices[0].message.content,
-            fallback={
-                "company_name": f"{ticker.upper()} Corp",
-                "sector": "Technology",
-                "key_suppliers": ["TSMC", "Foxconn"],
-                "raw_materials": ["Silicon"],
-                "key_countries": ["USA", "Taiwan"],
-                "search_queries": [f"{ticker} stock news", f"{ticker} earnings", f"{ticker} supply chain"],
-            },
-        )
-        await asyncio.to_thread(save_agent_io_cache, ticker, "research_agent", in_payload, res_out, in_hash)
-        return res_out
+    def _get(obj: Any, key: str, default: Any = None) -> Any:
+        if obj is None:
+            return default
+        if isinstance(obj, dict):
+            return obj.get(key, default)
+        return getattr(obj, key, default)
 
-    except Exception as e:
-        logger.error(f"Reasearch Agent failed for {ticker}: {e}")
-        raise
+    company_name = (_get(footprint, "name") or f"{clean_t} Corp").strip()
+    sector = _get(footprint, "sector") or "Unknown"
+    raw_suppliers = _get(footprint, "key_suppliers") or []
+    suppliers: List[str] = []
+    for s in raw_suppliers:
+        s_name = _get(s, "name") if not isinstance(s, str) else s
+        if s_name and str(s_name).strip():
+            suppliers.append(str(s_name).strip())
+
+    raw_hubs = _get(footprint, "hubs") or []
+    hubs: List[str] = []
+    for h in raw_hubs:
+        if isinstance(h, str):
+            label = h.strip()
+        else:
+            label = (_get(h, "hub_name") or _get(h, "region_name") or "").strip()
+        if label:
+            hubs.append(label)
+
+    dependencies = [str(d).strip() for d in (_get(footprint, "dependencies") or []) if str(d).strip()]
+
+    q1 = f'"{company_name}" OR {clean_t} earnings OR guidance OR stock'
+    if suppliers:
+        supplier_clause = suppliers[0] if len(suppliers) == 1 else f"{suppliers[0]} OR {suppliers[1]}"
+        q2 = f'"{company_name}" ({supplier_clause}) supply chain'
+    else:
+        q2 = f'"{company_name}" {clean_t} supply chain'
+    if hubs:
+        q3 = f'"{company_name}" "{hubs[0]}" production OR operations OR policy'
+    else:
+        q3 = f'"{company_name}" {clean_t} operations OR expansion'
+
+    return {
+        "company_name": company_name,
+        "sector": sector,
+        "key_suppliers": suppliers,
+        "hubs": hubs,
+        "dependencies": dependencies,
+        "search_queries": [q1, q2, q3],
+    }
 
 
-async def news_agent(ticker: str) -> dict:
+async def news_agent(ticker: str, footprint: Optional[Any] = None) -> dict:
     logger.info(f"News Agent requested for {ticker}")
     agent_calls.labels(agent_name='news', ticker=ticker).inc()
 
@@ -121,8 +108,17 @@ async def news_agent(ticker: str) -> dict:
             clean_res["_evaluation"] = evaluate_agent_output("news", ticker, clean_res, stats)
             return clean_res
 
-        research = await research_agent(ticker)
-        queries = research.get("search_queries", [ticker])
+        if footprint is None:
+            try:
+                # Lazy import avoids circular imports at module load time
+                from ingestion.footprint_agent import research_company_footprint
+                footprint = await research_company_footprint(ticker, force_live=False)
+            except Exception as fp_err:
+                logger.warning(f"Footprint lookup fallback inside news_agent for {ticker}: {fp_err}")
+                footprint = None
+
+        fp_ctx = _extract_footprint_context(ticker, footprint)
+        queries = fp_ctx["search_queries"]
 
         async def fetch_news(query):
             api_key = os.environ.get("NEWSAPI_KEY", "").strip()
@@ -217,10 +213,12 @@ async def news_agent(ticker: str) -> dict:
                         "temporal_guidance": temporal_meta["temporal_guidance"]
                     })
 
-        # Check if the fetched news articles input for this ticker has changed since the last run
+        # Check if the fetched news articles or verified footprint context changed since the last run
         news_input_payload = {
             "ticker": ticker.upper().strip(),
-            "company_name": research.get("company_name"),
+            "company_name": fp_ctx["company_name"],
+            "key_suppliers": fp_ctx["key_suppliers"][:5],
+            "hubs": fp_ctx["hubs"][:4],
             "articles": [
                 {
                     "title": a.get("title"),
@@ -281,7 +279,12 @@ async def news_agent(ticker: str) -> dict:
                 },
                 {
                     "role": "user",
-                    "content": f"Analyze these temporally-tagged articles for {ticker} ({research['company_name']}): {json.dumps(all_articles[:8])}"
+                    "content": (
+                        f"Analyze these temporally-tagged articles for {ticker} ({fp_ctx['company_name']}). "
+                        f"Verified footprint hubs: {fp_ctx['hubs'][:4]}; "
+                        f"Tier-1 suppliers: {fp_ctx['key_suppliers'][:5]}. "
+                        f"Articles: {json.dumps(all_articles[:8])}"
+                    )
                 }
             ]
         )
