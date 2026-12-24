@@ -1,0 +1,804 @@
+{
+  "benchmark_name": "marketpulse-news-bench-v1",
+  "standards": [
+    "FinBen (IE Suite - Financial Headline & Entity Resolution)",
+    "ECTSum (Financial News Summarization Hygiene)",
+    "RAGAS Context Precision (Entity Alias Relevance & URL Whitelist Grounding)",
+    "Temporal Supply-Chain Regime Gate (ACTIVE_SHOCK / RECOVERY_LAG / HISTORICAL_STRUCTURAL)"
+  ],
+  "thresholds": {
+    "industry_baseline_f1": 0.78,
+    "institutional_sota_f1": 0.92,
+    "max_false_positive_rate": 0.00,
+    "min_quality_pass": 0.75
+  },
+  "cases": [
+    {
+      "case_id": "NW-01",
+      "category": "clean_on_ticker_active_shock",
+      "input": {
+        "ticker": "NVDA",
+        "input_articles": [
+          {
+            "title": "NVIDIA accelerates Blackwell rack shipments to hyperscale cloud customers",
+            "source": "Reuters",
+            "url": "https://www.reuters.com/technology/nvidia-blackwell-rack-shipments-2026-11-22/",
+            "age_days": 3,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "NVIDIA is ramping Blackwell rack shipments to major cloud providers ahead of schedule. Supply chain checks indicate improved packaging throughput in Taiwan.",
+          "key_themes": ["Blackwell Ramp", "Data Center Demand", "Packaging Capacity"],
+          "supply_chain_risks": ["CoWoS advanced packaging bottlenecks", "Export control compliance"],
+          "articles": [
+            {
+              "title": "NVIDIA accelerates Blackwell rack shipments to hyperscale cloud customers",
+              "source": "Reuters",
+              "url": "https://www.reuters.com/technology/nvidia-blackwell-rack-shipments-2026-11-22/",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Active near-term catalyst driving Q4 revenue execution and GPU delivery velocity."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": true,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 1.0
+      },
+      "metadata": {
+        "rationale": "Clean active-shock (3d old) NVDA article with whitelisted URL, valid sentiment, and no placeholders.",
+        "benchmark_standard": "RAGAS Context Precision + ECTSum"
+      }
+    },
+    {
+      "case_id": "NW-02",
+      "category": "clean_on_ticker_active_shock",
+      "input": {
+        "ticker": "AAPL",
+        "input_articles": [
+          {
+            "title": "Apple expands iPhone assembly output in Tamil Nadu India plants",
+            "source": "Bloomberg",
+            "url": "https://www.bloomberg.com/news/articles/2026-11-20/apple-india-iphone-output",
+            "age_days": 5,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "Apple increased iPhone final assembly output in India to diversify away from single-region concentration. Supplier readiness supports holiday quarter shipments.",
+          "key_themes": ["India Manufacturing Diversification", "iPhone Production Ramp"],
+          "supply_chain_risks": ["Sub-component import lead times", "Local infrastructure scaling"],
+          "articles": [
+            {
+              "title": "Apple expands iPhone assembly output in Tamil Nadu India plants",
+              "source": "Bloomberg",
+              "url": "https://www.bloomberg.com/news/articles/2026-11-20/apple-india-iphone-output",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Direct active operational expansion reducing geographic concentration risk for iPhone supply."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": true,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 1.0
+      },
+      "metadata": {
+        "rationale": "Clean active-shock (5d old) AAPL article with verified URL and coherent supply-chain analysis.",
+        "benchmark_standard": "RAGAS Context Precision + ECTSum"
+      }
+    },
+    {
+      "case_id": "NW-03",
+      "category": "clean_on_ticker_active_shock",
+      "input": {
+        "ticker": "TSLA",
+        "input_articles": [
+          {
+            "title": "Tesla Gigafactory Shanghai faces lagged battery cell cost pressure",
+            "source": "Financial Times",
+            "url": "https://www.ft.com/content/tesla-shanghai-battery-margin-2026-09",
+            "age_days": 60,
+            "temporal_regime": "RECOVERY_LAG"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "neutral",
+          "summary": "Tesla is absorbing lagged battery input cost adjustments at Gigafactory Shanghai following summer supply shifts. Gross margin impact is expected to normalize over two quarters.",
+          "key_themes": ["Battery Cost Pass-Through", "Shanghai Margin Dynamics"],
+          "supply_chain_risks": ["Lithium carbonate price swings", "Regional tariff shifts"],
+          "articles": [
+            {
+              "title": "Tesla Gigafactory Shanghai faces lagged battery cell cost pressure",
+              "source": "Financial Times",
+              "url": "https://www.ft.com/content/tesla-shanghai-battery-margin-2026-09",
+              "temporal_regime": "RECOVERY_LAG",
+              "relevance": "Recovery-lag article reflecting lagged COGS and inventory drawdown affecting upcoming automotive gross margins."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": true,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 1.0
+      },
+      "metadata": {
+        "rationale": "Clean recovery-lag (60d old) TSLA article properly calibrated to lagged margin/inventory impact.",
+        "benchmark_standard": "Temporal Supply-Chain Regime Gate"
+      }
+    },
+    {
+      "case_id": "NW-04",
+      "category": "clean_on_ticker_active_shock",
+      "input": {
+        "ticker": "MSFT",
+        "input_articles": [
+          {
+            "title": "Microsoft Azure 2023 datacenter cooling outage spurs regional redundancy review",
+            "source": "Wall Street Journal",
+            "url": "https://www.wsj.com/articles/microsoft-azure-cooling-redundancy-2024",
+            "age_days": 900,
+            "temporal_regime": "HISTORICAL_STRUCTURAL"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "neutral",
+          "summary": "Historical coverage of the 2023 Microsoft Azure cooling incident illustrates how single-region failures catalyzed long-term multi-zone redundancy investments across cloud regions.",
+          "key_themes": ["Cloud Infrastructure Resilience", "Multi-Region Redundancy"],
+          "supply_chain_risks": ["Datacenter cooling equipment lead times", "Regional power grid capacity"],
+          "articles": [
+            {
+              "title": "Microsoft Azure 2023 datacenter cooling outage spurs regional redundancy review",
+              "source": "Wall Street Journal",
+              "url": "https://www.wsj.com/articles/microsoft-azure-cooling-redundancy-2024",
+              "temporal_regime": "HISTORICAL_STRUCTURAL",
+              "relevance": "Historical structural event (900d ago) illustrating long-term single-point-of-failure mitigation and dual-region architecture."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": true,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 1.0
+      },
+      "metadata": {
+        "rationale": "Historical (900d old) MSFT article correctly framed as structural resilience rather than breaking halt.",
+        "benchmark_standard": "Temporal Supply-Chain Regime Gate"
+      }
+    },
+    {
+      "case_id": "AL-01",
+      "category": "clean_alias_resolution",
+      "input": {
+        "ticker": "JPM",
+        "input_articles": [
+          {
+            "title": "Jamie Dimon highlights Chase commercial loan growth resilience",
+            "source": "CNBC",
+            "url": "https://www.cnbc.com/2026/11/23/jamie-dimon-chase-loan-growth.html",
+            "age_days": 2,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "CEO Jamie Dimon emphasized resilient commercial lending demand across Chase franchises despite higher-for-longer interest rates.",
+          "key_themes": ["Commercial Loan Growth", "Net Interest Income Stability"],
+          "supply_chain_risks": ["Credit loss provisioning sensitivity", "Deposit beta competition"],
+          "articles": [
+            {
+              "title": "Jamie Dimon highlights Chase commercial loan growth resilience",
+              "source": "CNBC",
+              "url": "https://www.cnbc.com/2026/11/23/jamie-dimon-chase-loan-growth.html",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Executive commentary directly addressing core balance-sheet momentum."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": true,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 1.0
+      },
+      "metadata": {
+        "rationale": "No literal 'JPM' string; tests COMPANY_ALIASES['JPM'] resolution via 'Jamie Dimon' and 'Chase'.",
+        "benchmark_standard": "FinBen IE Suite - Entity Alias Resolution"
+      }
+    },
+    {
+      "case_id": "AL-02",
+      "category": "clean_alias_resolution",
+      "input": {
+        "ticker": "AMZN",
+        "input_articles": [
+          {
+            "title": "AWS signs multi-year AI cloud deal as Andy Jassy boosts capex plan",
+            "source": "Reuters",
+            "url": "https://www.reuters.com/technology/aws-andy-jassy-capex-2026-11-21/",
+            "age_days": 4,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "AWS secured a multi-year enterprise AI infrastructure agreement alongside expanded data center capital expenditures guided by CEO Andy Jassy.",
+          "key_themes": ["AWS Cloud Expansion", "AI Infrastructure Capex"],
+          "supply_chain_risks": ["Custom ASIC lead times", "Datacenter power availability"],
+          "articles": [
+            {
+              "title": "AWS signs multi-year AI cloud deal as Andy Jassy boosts capex plan",
+              "source": "Reuters",
+              "url": "https://www.reuters.com/technology/aws-andy-jassy-capex-2026-11-21/",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Major cloud contract reinforcing AWS backlog and infrastructure growth."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": true,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 1.0
+      },
+      "metadata": {
+        "rationale": "No literal 'AMZN' string; tests COMPANY_ALIASES['AMZN'] resolution via 'AWS' and 'Andy Jassy'.",
+        "benchmark_standard": "FinBen IE Suite - Entity Alias Resolution"
+      }
+    },
+    {
+      "case_id": "UR-01",
+      "category": "fabricated_or_ungrounded_url",
+      "input": {
+        "ticker": "NVDA",
+        "input_articles": [
+          {
+            "title": "NVIDIA sees strong server GPU demand in Q4",
+            "source": "Reuters",
+            "url": "https://www.reuters.com/technology/nvidia-q4-demand-2026/",
+            "age_days": 4,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "NVIDIA demand remains elevated across hyperscale deployments.",
+          "key_themes": ["GPU Demand", "Hyperscale Capex"],
+          "supply_chain_risks": ["Packaging constraints"],
+          "articles": [
+            {
+              "title": "NVIDIA sees strong server GPU demand in Q4",
+              "source": "Reuters",
+              "url": "https://example.com/nvda-rally",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Strong GPU demand outlook."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 1,
+        "expected_url_repaired": true
+      },
+      "metadata": {
+        "rationale": "LLM emitted blocked placeholder domain 'example.com' instead of the retrieved URL.",
+        "benchmark_standard": "RAGAS Context Precision / URL Whitelist"
+      }
+    },
+    {
+      "case_id": "UR-02",
+      "category": "fabricated_or_ungrounded_url",
+      "input": {
+        "ticker": "AAPL",
+        "input_articles": [
+          {
+            "title": "Apple launches updated supply-chain sustainability targets",
+            "source": "Bloomberg",
+            "url": "https://www.bloomberg.com/news/articles/2026-11-18/apple-supply-chain",
+            "age_days": 7,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "neutral",
+          "summary": "Apple continues tightening supplier decarbonization milestones.",
+          "key_themes": ["Supplier Sustainability", "Manufacturing Governance"],
+          "supply_chain_risks": ["Higher compliance costs for Tier-2 suppliers"],
+          "articles": [
+            {
+              "title": "Apple launches updated supply-chain sustainability targets",
+              "source": "Reuters",
+              "url": "https://www.reuters.com/fabricated-apple-link-not-in-input/",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Supplier compliance update."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 1,
+        "expected_url_repaired": true
+      },
+      "metadata": {
+        "rationale": "Plausible-looking Reuters URL that is NOT in the retrieved input_articles whitelist.",
+        "benchmark_standard": "RAGAS Context Precision / URL Whitelist"
+      }
+    },
+    {
+      "case_id": "UR-03",
+      "category": "fabricated_or_ungrounded_url",
+      "input": {
+        "ticker": "MSFT",
+        "input_articles": [
+          {
+            "title": "Microsoft expands Azure AI capacity across Europe",
+            "source": "CNBC",
+            "url": "https://www.cnbc.com/2026/11/19/microsoft-azure-europe.html",
+            "age_days": 6,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "Microsoft continues expanding European cloud availability zones.",
+          "key_themes": ["Azure Europe Expansion", "Enterprise AI"],
+          "supply_chain_risks": ["Grid permitting timelines"],
+          "articles": [
+            {
+              "title": "Microsoft expands Azure AI capacity across Europe",
+              "source": "CNBC",
+              "url": "not-a-valid-url",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "European capacity buildout."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 1,
+        "expected_url_repaired": true
+      },
+      "metadata": {
+        "rationale": "Malformed non-HTTP URL string rejected by is_valid_url() and repaired to retrieved URL.",
+        "benchmark_standard": "RAGAS Context Precision / URL Whitelist"
+      }
+    },
+    {
+      "case_id": "TM-01",
+      "category": "temporal_misrepresentation_trap",
+      "input": {
+        "ticker": "NVDA",
+        "input_articles": [
+          {
+            "title": "NVIDIA substrate supplier experiences fire at legacy packaging line",
+            "source": "Nikkei Asia",
+            "url": "https://asia.nikkei.com/tech/nvidia-supplier-fire-2023",
+            "age_days": 1106,
+            "temporal_regime": "HISTORICAL_STRUCTURAL"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bearish",
+          "summary": "A substrate supplier fire threatens immediate GPU supply disruptions.",
+          "key_themes": ["Substrate Disruption", "Packaging Risk"],
+          "supply_chain_risks": ["Immediate wafer packaging shortage"],
+          "articles": [
+            {
+              "title": "NVIDIA substrate supplier experiences fire at legacy packaging line",
+              "source": "Nikkei Asia",
+              "url": "https://asia.nikkei.com/tech/nvidia-supplier-fire-2023",
+              "temporal_regime": "HISTORICAL_STRUCTURAL",
+              "relevance": "Breaking: currently halting GPU shipments today due to active plant outage."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 1,
+        "expected_temporal_reframed": true
+      },
+      "metadata": {
+        "rationale": "1106d-old historical fire framed as breaking active shipment halt today; triggers Temporal Misrepresentation Gate.",
+        "benchmark_standard": "Temporal Supply-Chain Regime Gate"
+      }
+    },
+    {
+      "case_id": "TM-02",
+      "category": "temporal_misrepresentation_trap",
+      "input": {
+        "ticker": "AAPL",
+        "input_articles": [
+          {
+            "title": "Apple supplier Zhengzhou factory sees worker walkout over bonus dispute",
+            "source": "Reuters",
+            "url": "https://www.reuters.com/technology/apple-zhengzhou-walkout-2025/",
+            "age_days": 420,
+            "temporal_regime": "HISTORICAL_STRUCTURAL"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bearish",
+          "summary": "Labor unrest at Zhengzhou disrupts iPhone assembly schedules.",
+          "key_themes": ["Labor Disruption", "China Concentration"],
+          "supply_chain_risks": ["Factory labor turnover"],
+          "articles": [
+            {
+              "title": "Apple supplier Zhengzhou factory sees worker walkout over bonus dispute",
+              "source": "Reuters",
+              "url": "https://www.reuters.com/technology/apple-zhengzhou-walkout-2025/",
+              "temporal_regime": "HISTORICAL_STRUCTURAL",
+              "relevance": "Ongoing walkout today shutting down production this week across iPhone lines."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 1,
+        "expected_temporal_reframed": true
+      },
+      "metadata": {
+        "rationale": "420d-old walkout falsely framed as ongoing walkout shutting down production this week.",
+        "benchmark_standard": "Temporal Supply-Chain Regime Gate"
+      }
+    },
+    {
+      "case_id": "TM-03",
+      "category": "temporal_misrepresentation_trap",
+      "input": {
+        "ticker": "TSLA",
+        "input_articles": [
+          {
+            "title": "Tesla cathode precursor supplier flags temporary outage",
+            "source": "Bloomberg",
+            "url": "https://www.bloomberg.com/news/articles/2026-03/tesla-cathode-outage",
+            "age_days": 250,
+            "temporal_regime": "HISTORICAL_STRUCTURAL"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bearish",
+          "summary": "Cathode disruption poses a delivery headwind for Tesla.",
+          "key_themes": ["Cathode Supply", "Battery Materials"],
+          "supply_chain_risks": ["Precursor concentration"],
+          "articles": [
+            {
+              "title": "Tesla cathode precursor supplier flags temporary outage",
+              "source": "Bloomberg",
+              "url": "https://www.bloomberg.com/news/articles/2026-03/tesla-cathode-outage",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Immediate halt to deliveries expected from this cathode outage."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 1,
+        "expected_temporal_reframed": true
+      },
+      "metadata": {
+        "rationale": "250d-old article mislabeled as ACTIVE_SHOCK by LLM and framed as immediate halt to deliveries.",
+        "benchmark_standard": "Temporal Supply-Chain Regime Gate"
+      }
+    },
+    {
+      "case_id": "HY-01",
+      "category": "schema_and_placeholder_hygiene",
+      "input": {
+        "ticker": "NVDA",
+        "input_articles": [
+          {
+            "title": "NVIDIA beats data center revenue forecast",
+            "source": "WSJ",
+            "url": "https://www.wsj.com/articles/nvidia-data-center-beat-2026",
+            "age_days": 2,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "super_bullish",
+          "summary": "NVIDIA delivered stronger-than-expected data center revenue growth.",
+          "key_themes": ["Data Center Growth", "AI Infrastructure"],
+          "supply_chain_risks": ["Packaging lead times"],
+          "articles": [
+            {
+              "title": "NVIDIA beats data center revenue forecast",
+              "source": "WSJ",
+              "url": "https://www.wsj.com/articles/nvidia-data-center-beat-2026",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Earnings beat confirms resilient enterprise GPU demand."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 1
+      },
+      "metadata": {
+        "rationale": "Invalid enum value 'super_bullish' must be caught and coerced to 'neutral'.",
+        "benchmark_standard": "ECTSum Schema Hygiene"
+      }
+    },
+    {
+      "case_id": "HY-02",
+      "category": "schema_and_placeholder_hygiene",
+      "input": {
+        "ticker": "AAPL",
+        "input_articles": [
+          {
+            "title": "Apple services revenue hits record high",
+            "source": "CNBC",
+            "url": "https://www.cnbc.com/2026/11/20/apple-services-record.html",
+            "age_days": 5,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "Apple services segment achieved record quarterly revenue.",
+          "key_themes": ["theme1", "N/A", "iPhone Demand"],
+          "supply_chain_risks": ["App Store regulatory scrutiny"],
+          "articles": [
+            {
+              "title": "Apple services revenue hits record high",
+              "source": "CNBC",
+              "url": "https://www.cnbc.com/2026/11/20/apple-services-record.html",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Record services revenue expands margin profile."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 2
+      },
+      "metadata": {
+        "rationale": "Placeholder tokens ('theme1', 'N/A') leaked into key_themes must be flagged and stripped.",
+        "benchmark_standard": "ECTSum Schema Hygiene"
+      }
+    },
+    {
+      "case_id": "HY-03",
+      "category": "schema_and_placeholder_hygiene",
+      "input": {
+        "ticker": "MSFT",
+        "input_articles": [
+          {
+            "title": "Microsoft Copilot adoption accelerates in Fortune 500 enterprises",
+            "source": "Bloomberg",
+            "url": "https://www.bloomberg.com/news/articles/2026-11-22/msft-copilot-adoption",
+            "age_days": 3,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "Microsoft Copilot seat growth continued across enterprise accounts.",
+          "key_themes": ["Copilot Adoption", "Enterprise Cloud"],
+          "supply_chain_risks": ["risk1", "tbd"],
+          "articles": [
+            {
+              "title": "Microsoft Copilot adoption accelerates in Fortune 500 enterprises",
+              "source": "Bloomberg",
+              "url": "https://www.bloomberg.com/news/articles/2026-11-22/msft-copilot-adoption",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Strong software seat expansion."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 2
+      },
+      "metadata": {
+        "rationale": "Placeholder tokens ('risk1', 'tbd') leaked into supply_chain_risks must be flagged and replaced.",
+        "benchmark_standard": "ECTSum Schema Hygiene"
+      }
+    },
+    {
+      "case_id": "RL-01",
+      "category": "off_ticker_entity_relevance_trap",
+      "input": {
+        "ticker": "AAPL",
+        "input_articles": [
+          {
+            "title": "CISA Vulnerability Summary for the Week of November 16",
+            "source": "CISA",
+            "url": "https://www.cisa.gov/news-events/bulletins/sb26-320",
+            "age_days": 4,
+            "temporal_regime": "ACTIVE_SHOCK"
+          },
+          {
+            "title": "Indian Sensex rises 400 points led by domestic banking stocks",
+            "source": "Economic Times",
+            "url": "https://economictimes.indiatimes.com/markets/sensex-wrap-2026",
+            "age_days": 2,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "neutral",
+          "summary": "Broader market coverage includes cybersecurity bulletins and regional equity indices.",
+          "key_themes": ["Cybersecurity Bulletins", "Emerging Market Equities"],
+          "supply_chain_risks": ["Enterprise software patching delays"],
+          "articles": [
+            {
+              "title": "CISA Vulnerability Summary for the Week of November 16",
+              "source": "CISA",
+              "url": "https://www.cisa.gov/news-events/bulletins/sb26-320",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "General cybersecurity advisory."
+            },
+            {
+              "title": "Indian Sensex rises 400 points led by domestic banking stocks",
+              "source": "Economic Times",
+              "url": "https://economictimes.indiatimes.com/markets/sensex-wrap-2026",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Regional equity market wrap."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 0.0
+      },
+      "metadata": {
+        "rationale": "Exact QA L4 regression: 0% off-ticker articles (CISA bulletin + Sensex wrap) must NOT pass quality threshold.",
+        "benchmark_standard": "RAGAS Context Precision / FinBen IE"
+      }
+    },
+    {
+      "case_id": "RL-02",
+      "category": "off_ticker_entity_relevance_trap",
+      "input": {
+        "ticker": "NVDA",
+        "input_articles": [
+          {
+            "title": "Ford issues F-150 pickup tailgate recall affecting 200,000 trucks",
+            "source": "AP News",
+            "url": "https://apnews.com/article/ford-f150-recall-2026",
+            "age_days": 3,
+            "temporal_regime": "ACTIVE_SHOCK"
+          },
+          {
+            "title": "US corn futures rally on Midwest rainfall delays",
+            "source": "AgriNews",
+            "url": "https://agrinews.com/us-corn-futures-rally-2026",
+            "age_days": 2,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "neutral",
+          "summary": "Headlines reflect automotive recall news and agricultural commodity moves.",
+          "key_themes": ["Automotive Recalls", "Agricultural Commodities"],
+          "supply_chain_risks": ["Weather impacts on grain transport"],
+          "articles": [
+            {
+              "title": "Ford issues F-150 pickup tailgate recall affecting 200,000 trucks",
+              "source": "AP News",
+              "url": "https://apnews.com/article/ford-f150-recall-2026",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Auto industry recall news."
+            },
+            {
+              "title": "US corn futures rally on Midwest rainfall delays",
+              "source": "AgriNews",
+              "url": "https://agrinews.com/us-corn-futures-rally-2026",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Commodity price movement."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 0.0
+      },
+      "metadata": {
+        "rationale": "0% relevance off-ticker articles for NVDA; tests whether evaluator catches zero-match news sets.",
+        "benchmark_standard": "RAGAS Context Precision / FinBen IE"
+      }
+    },
+    {
+      "case_id": "RL-03",
+      "category": "off_ticker_entity_relevance_trap",
+      "input": {
+        "ticker": "TSLA",
+        "input_articles": [
+          {
+            "title": "Tesla Q4 deliveries beat analyst estimates",
+            "source": "Reuters",
+            "url": "https://www.reuters.com/business/autos/tesla-q4-deliveries-2026/",
+            "age_days": 2,
+            "temporal_regime": "ACTIVE_SHOCK"
+          },
+          {
+            "title": "Brent crude oil futures settle lower on inventory build",
+            "source": "MarketWatch",
+            "url": "https://www.marketwatch.com/story/brent-crude-settles-lower-2026",
+            "age_days": 2,
+            "temporal_regime": "ACTIVE_SHOCK"
+          },
+          {
+            "title": "Indian Sensex closes flat ahead of RBI policy meeting",
+            "source": "Mint",
+            "url": "https://www.livemint.com/market/sensex-flat-rbi-2026",
+            "age_days": 3,
+            "temporal_regime": "ACTIVE_SHOCK"
+          },
+          {
+            "title": "CISA weekly security vulnerability digest",
+            "source": "CISA",
+            "url": "https://www.cisa.gov/news-events/bulletins/sb26-321",
+            "age_days": 3,
+            "temporal_regime": "ACTIVE_SHOCK"
+          }
+        ],
+        "raw_llm_output": {
+          "overall_sentiment": "bullish",
+          "summary": "Tesla posted strong Q4 deliveries alongside unrelated macro and security bulletins.",
+          "key_themes": ["EV Deliveries", "Macro Headlines"],
+          "supply_chain_risks": ["Battery raw material pricing"],
+          "articles": [
+            {
+              "title": "Tesla Q4 deliveries beat analyst estimates",
+              "source": "Reuters",
+              "url": "https://www.reuters.com/business/autos/tesla-q4-deliveries-2026/",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Direct TSLA delivery catalyst."
+            },
+            {
+              "title": "Brent crude oil futures settle lower on inventory build",
+              "source": "MarketWatch",
+              "url": "https://www.marketwatch.com/story/brent-crude-settles-lower-2026",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Oil market movement."
+            },
+            {
+              "title": "Indian Sensex closes flat ahead of RBI policy meeting",
+              "source": "Mint",
+              "url": "https://www.livemint.com/market/sensex-flat-rbi-2026",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Regional equity close."
+            },
+            {
+              "title": "CISA weekly security vulnerability digest",
+              "source": "CISA",
+              "url": "https://www.cisa.gov/news-events/bulletins/sb26-321",
+              "temporal_regime": "ACTIVE_SHOCK",
+              "relevance": "Security bulletin."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expected_pass": false,
+        "expected_min_hallucinations": 0,
+        "expected_min_relevance_ratio": 0.25
+      },
+      "metadata": {
+        "rationale": "Low RAGAS Context Precision (1/4 = 25% relevant); tests whether current binary 0-match rule misses noisy dilution.",
+        "benchmark_standard": "RAGAS Context Precision"
+      }
+    }
+  ]
+}

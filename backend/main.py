@@ -697,6 +697,14 @@ async def analyse(ticker: str, nocache: Optional[int] = 0, user: dict = Depends(
         equity = unwrap_agent(agent_results[3], "equity")
         risk = unwrap_agent(agent_results[4], "risk")
 
+        # Resolve corporate footprint so the Analysis page Footprint tab renders immediately
+        try:
+            footprint_obj = await research_company_footprint(ticker_clean, force_live=False)
+            footprint_data = footprint_obj.model_dump() if footprint_obj is not None else None
+        except Exception as fp_err:
+            logger.warning(f"Footprint lookup fallback for {ticker_clean}: {fp_err}")
+            footprint_data = None
+
         # Run Live Contradiction & Epistemic Arbiter Agent grounded on footprint, Tri-Perspective feeds, and agent outputs
         try:
             radar = await contradiction_agent(ticker_clean, news=news, equity=equity, risk=risk)
@@ -799,6 +807,7 @@ async def analyse(ticker: str, nocache: Optional[int] = 0, user: dict = Depends(
                 "technical": technical,
                 "equity": equity,
                 "risk": risk,
+                "footprint": footprint_data,
                 "radar": radar
             }
         }
@@ -836,7 +845,7 @@ async def test(ticker: str, user: dict = Depends(get_current_user)):
 
 
 @app.get("/footprint/{ticker}")
-async def get_company_footprint(ticker: str, force_live: bool = False, user: dict = Depends(get_current_user)):
+async def get_company_footprint(ticker: str, force_live: bool = False, user: dict = Depends(get_service_or_user)):
     """
     Returns the autonomous researched corporate footprint, archetype, hubs, 
     key suppliers, and generated perspective queries.

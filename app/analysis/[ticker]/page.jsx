@@ -138,6 +138,10 @@ export default function AnalysisPage() {
     const [selectedSizingMethod, setSelectedSizingMethod] = useState('vol_target')
     const [dailyRiskBudgetInput, setDailyRiskBudgetInput] = useState('0.25')
     const [activePortfolioId, setActivePortfolioId] = useState(1)
+    const [footprintData, setFootprintData] = useState(null)
+    const [footprintLoading, setFootprintLoading] = useState(false)
+    const [footprintRefreshing, setFootprintRefreshing] = useState(false)
+    const [footprintError, setFootprintError] = useState(null)
     const tabsRef = useRef(null)
 
     async function fetchSizing(
@@ -289,6 +293,8 @@ export default function AnalysisPage() {
             setDataMode(data.mode || 'live');
             setReport(data.report);
             setAgents(data.agents);
+            setFootprintData(data.agents?.footprint || null);
+            setFootprintError(null);
 
             // QPM: Fetch point-in-time diff and quantitative position sizing
             try {
@@ -321,6 +327,51 @@ export default function AnalysisPage() {
             setPageLoading(false);
         }
     }
+
+    async function loadFootprint(forceLive = false) {
+        if (forceLive) {
+            setFootprintRefreshing(true);
+        } else {
+            setFootprintLoading(true);
+        }
+        setFootprintError(null);
+        try {
+            const url = `/api/footprint/${encodeURIComponent(ticker)}${forceLive ? '?force_live=true' : ''}`;
+            const res = await fetch(url, { credentials: 'include' });
+            if (res.status === 402 || res.status === 403) {
+                const errJson = await res.json().catch(() => ({}));
+                if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('open-upgrade-modal', { detail: errJson.detail }));
+                }
+                setFootprintError(
+                    (typeof errJson.detail === 'object' && errJson.detail?.message) ||
+                    'Pro Package required to refresh corporate footprint.'
+                );
+                return;
+            }
+            if (!res.ok) {
+                const errJson = await res.json().catch(() => ({}));
+                setFootprintError(errJson.detail || `Failed to load footprint (HTTP ${res.status}).`);
+                return;
+            }
+            const json = await res.json();
+            setFootprintData(json.footprint || json);
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new Event('membership-updated'));
+            }
+        } catch (err) {
+            setFootprintError(err.message || 'Could not reach footprint service.');
+        } finally {
+            setFootprintLoading(false);
+            setFootprintRefreshing(false);
+        }
+    }
+
+    useEffect(() => {
+        if (activeTab === 'footprint' && !footprintData && !footprintLoading && !footprintError && report) {
+            loadFootprint(false);
+        }
+    }, [activeTab, footprintData, footprintLoading, footprintError, report, ticker]);
 
     const switchTab = (tabId) => {
         setActiveTab(tabId);
@@ -599,6 +650,9 @@ export default function AnalysisPage() {
     const fundGrade = agents?.fundamentals?._evaluation?.grade || 'A';
     const techGrade = agents?.technical?._evaluation?.grade || 'A';
     const riskGrade = agents?.risk?._evaluation?.grade || 'A';
+    const footprintGrade = footprintData?.evaluation?.grade || (footprintData ? 'A' : '—');
+    const footprintHubCount = footprintData?.hubs?.length || 0;
+    const footprintSupplierCount = footprintData?.key_suppliers?.length || 0;
     const radarGrade = agents?.radar?._evaluation?.grade || 'A';
     const overallGrade = report._evaluation?.grade || 'A';
     const rawEvalScore = report._evaluation?.overall_quality_score ?? report._evaluation?.score;
@@ -1059,6 +1113,21 @@ export default function AnalysisPage() {
                 </button>
 
                 <button 
+                    className={`${styles.score} ${activeTab === 'footprint' ? styles.scoreActive : ''}`}
+                    role="tab"
+                    aria-selected={activeTab === 'footprint'}
+                    onClick={() => switchTab('footprint')}
+                >
+                    <span className={styles.scoreTop}>Footprint <span className={styles.grade} title="Footprint guardrail grade">{footprintGrade}</span></span>
+                    <span className={styles.scoreVal}>
+                        {footprintData?.archetype ? toSentenceCase(footprintData.archetype) : 'Supply Chain'}
+                    </span>
+                    <span className={styles.scoreSub}>
+                        {footprintData ? `${footprintHubCount} hubs · ${footprintSupplierCount} suppliers` : 'SEC 10-K · Wiki · Web'}
+                    </span>
+                </button>
+
+                <button 
                     className={`${styles.score} ${activeTab === 'radar' ? styles.scoreActive : ''}`}
                     role="tab"
                     aria-selected={activeTab === 'radar'}
@@ -1079,6 +1148,7 @@ export default function AnalysisPage() {
                     { id: 'fundamentals', label: 'Fundamentals' },
                     { id: 'technical', label: 'Technical' },
                     { id: 'risk', label: 'Risk' },
+                    { id: 'footprint', label: 'Footprint' },
                     { id: 'radar', label: 'Contradictions' }
                 ].map(t => (
                     <button
@@ -1454,6 +1524,250 @@ export default function AnalysisPage() {
                     </div>
                 </section>
             )}
+
+            {activeTab === 'footprint' && (() => {
+                const isSafeUrl = (u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim());
+                const sourceBadge = (srcType) => {
+                    const s = String(srcType || '').toLowerCase();
+                    if (s === 'sec_10k') return { label: 'SEC 10-K', cls: styles.cBull };
+                    if (s === 'wikipedia') return { label: 'Wikipedia', cls: styles.cNeutral };
+                    if (s === 'web_search') return { label: 'Web Search', cls: styles.cCaution };
+                    if (s === 'repaired_fallback') return { label: 'Fallback', cls: styles.cBear };
+                    return { label: toSentenceCase(srcType || 'Source'), cls: styles.cNeutral };
+                };
+                const fpEval = footprintData?.evaluation;
+                const fpGrade = fpEval?.grade || 'A';
+                const gradeChipCls = fpGrade === 'A' ? styles.cBull : fpGrade === 'B' ? styles.cCaution : styles.cBear;
+                const hubs = Array.isArray(footprintData?.hubs) ? footprintData.hubs : [];
+                const suppliers = Array.isArray(footprintData?.key_suppliers) ? footprintData.key_suppliers : [];
+                const deps = Array.isArray(footprintData?.dependencies) ? footprintData.dependencies : [];
+
+                return (
+                    <section className={styles.panel} id="p-footprint">
+                        <div className={styles.box}>
+                            <div className={styles.fpHeader}>
+                                <div>
+                                    <h3 className={styles.boxTitle} style={{ marginBottom: 4 }}>
+                                        Corporate Footprint &amp; Supply Chain ({footprintData?.name || companyDisplayName})
+                                    </h3>
+                                    <div className={styles.fpMetaChips}>
+                                        {footprintData?.archetype && (
+                                            <span className={`${styles.chip} ${styles.cNeutral}`}>
+                                                {toSentenceCase(footprintData.archetype)}
+                                            </span>
+                                        )}
+                                        {footprintData?.primary_country && (
+                                            <span className={`${styles.chip} ${styles.cNeutral}`}>
+                                                HQ Country: {footprintData.primary_country}
+                                            </span>
+                                        )}
+                                        {footprintData?.cik && (
+                                            <span className={`${styles.chip} ${styles.cNeutral}`}>
+                                                CIK: {footprintData.cik}
+                                            </span>
+                                        )}
+                                        {footprintData?.source && (
+                                            <span className={`${styles.chip} ${styles.cBull}`}>
+                                                Source: {toSentenceCase(footprintData.source)}
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    className={styles.ghost}
+                                    onClick={() => loadFootprint(true)}
+                                    disabled={footprintLoading || footprintRefreshing}
+                                >
+                                    {footprintRefreshing ? 'Refreshing…' : 'Refresh live footprint'}
+                                </button>
+                            </div>
+
+                            {footprintLoading && !footprintData && (
+                                <div className={styles.fpEmpty}>
+                                    Loading verified SEC 10-K, Wikipedia, and supply-chain footprint for {ticker?.toUpperCase()}…
+                                </div>
+                            )}
+
+                            {!footprintLoading && footprintError && !footprintData && (
+                                <div className={styles.fpEmpty}>
+                                    <p style={{ margin: '0 0 12px', color: 'var(--bear)' }}>{footprintError}</p>
+                                    <button type="button" className={styles.ghost} onClick={() => loadFootprint(false)}>
+                                        Retry loading footprint
+                                    </button>
+                                </div>
+                            )}
+
+                            {footprintError && footprintData && (
+                                <div className={styles.fpWarnings} role="alert">
+                                    <strong>Refresh notice:</strong> {footprintError}
+                                </div>
+                            )}
+
+                            {footprintData && (
+                                <>
+                                    {fpEval && (
+                                        <div className={styles.fpEvalBar}>
+                                            <span className={`${styles.chip} ${gradeChipCls}`}>
+                                                Guardrail Grade {fpGrade}
+                                            </span>
+                                            <div className={styles.fpEvalMetric}>
+                                                <span>Faithfulness</span>
+                                                <strong>{Math.round(Number(fpEval.faithfulness_score ?? 0) * 100)}%</strong>
+                                            </div>
+                                            <div className={styles.fpEvalMetric}>
+                                                <span>Citation Grounding</span>
+                                                <strong>{Math.round(Number(fpEval.citation_grounding_score ?? 0) * 100)}%</strong>
+                                            </div>
+                                            <div className={styles.fpEvalMetric}>
+                                                <span>Completeness</span>
+                                                <strong>{Math.round(Number(fpEval.completeness_score ?? 0) * 100)}%</strong>
+                                            </div>
+                                            <div className={styles.fpEvalMetric}>
+                                                <span>Overall</span>
+                                                <strong>{Number(fpEval.overall_quality_score ?? 0).toFixed(2)}</strong>
+                                            </div>
+                                            <div className={styles.fpEvalMetric}>
+                                                <span>Hallucinations Caught</span>
+                                                <strong>{fpEval.hallucinations_detected ?? 0}</strong>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {fpEval?.warnings?.length > 0 && (
+                                        <ul className={styles.fpWarnings}>
+                                            {fpEval.warnings.map((w, i) => (
+                                                <li key={i}>{w}</li>
+                                            ))}
+                                        </ul>
+                                    )}
+
+                                    <div className={styles.two}>
+                                        <div>
+                                            <h4 className={styles.boxTitle}>Physical Operational Hubs ({hubs.length})</h4>
+                                            {hubs.length === 0 ? (
+                                                <div className={styles.fpEmpty}>No verified operational hubs returned yet.</div>
+                                            ) : (
+                                                <div className={styles.fpGrid}>
+                                                    {hubs.map((hub, idx) => {
+                                                        const badge = sourceBadge(hub.source_type);
+                                                        return (
+                                                            <div key={`${hub.hub_name}-${idx}`} className={styles.fpCard}>
+                                                                <div className={styles.fpCardTop}>
+                                                                    <div>
+                                                                        <div className={styles.fpCardTitle}>{hub.hub_name}</div>
+                                                                        <div className={styles.fpCardSub}>
+                                                                            {hub.region_name}{hub.country_code ? ` · ${hub.country_code}` : ''}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div className={styles.fpBadges}>
+                                                                        {hub.facility_type && (
+                                                                            <span className={`${styles.chip} ${styles.cNeutral}`}>
+                                                                                {toSentenceCase(hub.facility_type)}
+                                                                            </span>
+                                                                        )}
+                                                                        {hub.language_code && (
+                                                                            <span className={`${styles.chip} ${styles.cNeutral}`}>
+                                                                                {hub.language_code}
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+                                                                {hub.evidence_quote && (
+                                                                    <blockquote className={styles.fpQuote}>
+                                                                        “{hub.evidence_quote}”
+                                                                    </blockquote>
+                                                                )}
+                                                                <div className={styles.fpSourceRow}>
+                                                                    <span className={`${styles.chip} ${badge.cls}`}>{badge.label}</span>
+                                                                    {isSafeUrl(hub.source_url) && (
+                                                                        <a
+                                                                            href={hub.source_url}
+                                                                            target="_blank"
+                                                                            rel="noopener noreferrer"
+                                                                            className={styles.fpSourceLink}
+                                                                        >
+                                                                            Verify source ↗
+                                                                        </a>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div>
+                                            <h4 className={styles.boxTitle}>Tier-1 Key Suppliers ({suppliers.length})</h4>
+                                            {suppliers.length === 0 ? (
+                                                <div className={styles.fpEmpty}>No verified Tier-1 suppliers returned yet.</div>
+                                            ) : (
+                                                <div className={styles.fpGrid}>
+                                                    {suppliers.map((sup, idx) => {
+                                                        const isStr = typeof sup === 'string';
+                                                        const sName = isStr ? sup : (sup?.name || 'Supplier');
+                                                        const sCat = isStr ? null : sup?.category;
+                                                        const sQuote = isStr ? null : sup?.evidence_quote;
+                                                        const sUrl = isStr ? null : sup?.source_url;
+                                                        const sType = isStr ? null : sup?.source_type;
+                                                        const badge = sourceBadge(sType);
+                                                        return (
+                                                            <div key={`${sName}-${idx}`} className={styles.fpCard}>
+                                                                <div className={styles.fpCardTop}>
+                                                                    <div className={styles.fpCardTitle}>{sName}</div>
+                                                                    {sCat && (
+                                                                        <span className={`${styles.chip} ${styles.cNeutral}`}>
+                                                                            {toSentenceCase(sCat)}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                {sQuote && (
+                                                                    <blockquote className={styles.fpQuote}>
+                                                                        “{sQuote}”
+                                                                    </blockquote>
+                                                                )}
+                                                                {(sType || isSafeUrl(sUrl)) && (
+                                                                    <div className={styles.fpSourceRow}>
+                                                                        {sType ? (
+                                                                            <span className={`${styles.chip} ${badge.cls}`}>{badge.label}</span>
+                                                                        ) : <span />}
+                                                                        {isSafeUrl(sUrl) && (
+                                                                            <a
+                                                                                href={sUrl}
+                                                                                target="_blank"
+                                                                                rel="noopener noreferrer"
+                                                                                className={styles.fpSourceLink}
+                                                                            >
+                                                                                Verify source ↗
+                                                                            </a>
+                                                                        )}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {deps.length > 0 && (
+                                        <div style={{ marginTop: '20px' }}>
+                                            <h4 className={styles.boxTitle} style={{ marginBottom: 4 }}>Core Dependencies</h4>
+                                            <div className={styles.fpDeps}>
+                                                {deps.map((dep, i) => (
+                                                    <span key={i} className={`${styles.chip} ${styles.cNeutral}`}>{dep}</span>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    </section>
+                );
+            })()}
 
             {activeTab === 'radar' && (
                 <section className={styles.panel} id="p-radar">

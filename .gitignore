@@ -51,6 +51,7 @@ logs/
 !backend/logs/
 backend/logs/*
 !backend/logs/golden_footprint_benchmark.json
+!backend/logs/golden_news_benchmark.json
 .feedback_watcher_state.json
 
 # internal agent working logs (keep local, not on public repo)
